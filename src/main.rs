@@ -1,7 +1,6 @@
 mod cli_errors;
 mod client;
 mod commands;
-mod element_legacy_cli;
 mod validators;
 
 use clap::builder::PossibleValuesParser;
@@ -727,62 +726,15 @@ enum VoiceAction {
     },
 }
 
-/// Select the command contract before parsing so help and completion metadata
-/// describe exactly the protocol used for execution. No public switch is added.
-fn protocol_command(v2: bool) -> clap::Command {
-    use clap::CommandFactory;
-    let command = Cli::command();
-    if v2 {
-        command
-    } else {
-        command.mut_subcommand("element", |_| {
-            element_legacy_cli::ElementAction::augment_subcommands(
-                clap::Command::new("element").about("Element (主体) operations"),
-            )
-            .subcommand_required(true)
-            .arg_required_else_help(true)
-        })
-    }
-}
-
 fn main() -> ExitCode {
-    use clap::FromArgMatches;
-    // An absent switch retains the original contract. Invalid configuration must
-    // never silently select a different write protocol.
-    let v2 = match std::env::var("VIDU_ELEMENT_PLATFORM_ASSETS") {
-        Err(std::env::VarError::NotPresent) => false,
-        Ok(value) if value == "false" => false,
-        Ok(value) if value == "true" => true,
-        _ => {
-            eprintln!("VIDU_ELEMENT_PLATFORM_ASSETS must be true or false (default false)");
-            return ExitCode::from(2);
-        }
-    };
-    // Only the new protocol adds this diagnostic. Legacy debug output must
-    // remain identical to main, just like its requests and JSON responses.
-    if v2 && std::env::var_os("VIDU_DEBUG").is_some() {
-        eprintln!("element protocol: v2");
-    }
-    let mut command = protocol_command(v2);
+    use clap::{CommandFactory, FromArgMatches};
+    // All users share the platform asset command contract. Updates still select
+    // V1 or V2 from the edition returned by the subject detail API.
+    let mut command = Cli::command();
     let matches = match command.clone().try_get_matches() {
         Ok(matches) => matches,
         Err(error) => return cli_errors::print_parse_error(&mut command, error),
     };
-    if !v2 {
-        if let Some(("element", args)) = matches.subcommand() {
-            let action = match element_legacy_cli::ElementAction::from_arg_matches(args) {
-                Ok(action) => action,
-                Err(error) => return cli_errors::print_parse_error(&mut command, error),
-            };
-            client::set_output_format(
-                matches
-                    .get_one::<String>("format")
-                    .is_some_and(|format| format == "table"),
-            );
-            element_legacy_cli::run(action);
-            return ExitCode::SUCCESS;
-        }
-    }
     let cli = match cli_errors::parse_or_exit(|| Cli::from_arg_matches(&matches)) {
         Ok(c) => c,
         Err(code) => return code,
@@ -793,7 +745,7 @@ fn main() -> ExitCode {
     let group = match cli.group {
         Some(g) => g,
         None => {
-            protocol_command(v2).print_help().unwrap();
+            Cli::command().print_help().unwrap();
             println!();
             return ExitCode::from(0);
         }

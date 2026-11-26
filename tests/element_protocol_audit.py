@@ -1,4 +1,4 @@
-"""Compare original and switched element contracts through real CLI binaries.
+"""Verify public element contracts and independence from the retired switch.
 
 Only a deterministic local HTTP fixture is used. No real credentials or server
 writes occur. Request traces include methods, complete queries and request bytes;
@@ -120,7 +120,6 @@ def run(binary, mode, args, fixture, options=None):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--main', required=True, type=Path)
     parser.add_argument('--current', required=True, type=Path)
     parser.add_argument('--output', required=True, type=Path)
     args = parser.parse_args()
@@ -132,75 +131,6 @@ def main():
     image.write_bytes(fixture.image)
     # Every original subcommand is exercised for help and real service dispatch.
     actions = ['get', 'update', 'delete', 'favorites', 'favorite', 'unfavorite', 'check', 'preprocess', 'create', 'list', 'search']
-    cases = [('help-element', ['element', '--help'], {})]
-    cases += [('help-' + a, ['element', a, '--help'], {}) for a in actions]
-    cases += [
-        ('get', ['element', 'get', '42'], {}),
-        ('get-table', ['element', 'get', '42', '--format', 'table'], {}),
-        ('get-debug', ['element', 'get', '42'], {'debug': True}),
-        ('check', ['element', 'check', '--name', '测试主体'], {}),
-        ('preprocess', ['element', 'preprocess', '--name', '测试主体', '--image', 'ssupload:?id=123'], {}),
-        ('create-uri', ['element', 'create', '--name', '测试主体', '--image', 'ssupload:?id=123'], {}),
-        ('create-three', ['element', 'create', '--name', '测试主体', '--image', 'ssupload:?id=123', '--image', 'ssupload:?id=124', '--image', 'ssupload:?id=125', '--style', '写实', '--description', '新描述'], {}),
-        ('create-local', ['element', 'create', '--name', '测试主体', '--image', str(image)], {}),
-        ('create-http', ['element', 'create', '--name', '测试主体', '--image', fixture.base + '/image.png'], {}),
-        ('update-name', ['element', 'update', '42', '--name', '新名字'], {}),
-        ('update-labels', ['element', 'update', '42', '--label', '7', '--label', '8'], {}),
-        ('update-clear-labels', ['element', 'update', '42', '--clear-labels'], {}),
-        ('update-description', ['element', 'update', '42', '--recaption', '新描述'], {}),
-        ('update-combined', ['element', 'update', '42', '--name', '新名字', '--label', '8', '--recaption', '新描述'], {}),
-        ('delete', ['element', 'delete', '42'], {}),
-        ('favorites', ['element', 'favorites'], {}),
-        ('favorites-empty', ['element', 'favorites', '--pagesz', '1', '--page-token', 'next'], {'empty': True}),
-        ('favorite', ['element', 'favorite', '42'], {}),
-        ('unfavorite', ['element', 'unfavorite', '42'], {}),
-        ('list', ['element', 'list'], {}),
-        ('list-keyword', ['element', 'list', '--keyword', '角色', '--pagesz', '100'], {}),
-        ('list-page', ['element', 'list', '--page', '1'], {}),
-        ('list-cursor', ['element', 'list', '--page-token', 'next'], {}),
-        ('list-past-end', ['element', 'list', '--page', '9'], {}),
-        ('list-empty', ['element', 'list'], {'empty': True}),
-        ('list-cycle', ['element', 'list', '--page', '2'], {'cycle': True}),
-        ('search', ['element', 'search', '--keyword', '男生'], {}),
-        ('search-filters', ['element', 'search', '--keyword', '男生', '--category', 'role', '--topic', 'summer', '--sort-by', 'time', '--pagesz', '100', '--page-token', 'next'], {}),
-        ('search-empty', ['element', 'search', '--keyword', '男生'], {'empty': True}),
-        ('favorite-no-share', ['element', 'favorite', '42'], {'no_share': True}),
-        ('update-bad-caption', ['element', 'update', '42', '--name', '新名字'], {'bad_caption': True}),
-    ]
-    # Include clap's implicit help command and global-option placement, since
-    # dynamically replacing an element schema can otherwise change those paths.
-    cases += [
-        ('element-no-action', ['element'], {}),
-        ('element-help-subcommand', ['element', 'help'], {}),
-        ('root-help-element', ['help', 'element'], {}),
-        ('short-help-create', ['element', 'create', '-h'], {}),
-        ('nested-help-create', ['element', 'help', 'create'], {}),
-        ('global-table-before-command', ['--format', 'table', 'element', 'list'], {}),
-        ('typo-command', ['element', 'creat'], {}),
-        ('invalid-output-format', ['element', 'list', '--format', 'xml'], {}),
-    ]
-    # Check each service operation's error propagation as well as success.
-    for label, command, options in list(cases)[12:]:
-        if label in ['get', 'check', 'preprocess', 'create-uri', 'update-name', 'delete', 'favorites', 'favorite', 'list', 'search']:
-            trace = run(args.main, None, command, fixture, options)['requests']
-            if trace: cases.append((label + '-403', command, {'fail_path': trace[-1]['path']}))
-    invalid = [
-        ['get', '0'], ['delete', '-1'], ['favorite', 'bad'], ['unfavorite', '0'],
-        ['create', '--name', 'test'], ['create', '--name', 'test', '--image', 'missing.png'],
-        ['create', '--name', 'test', '--asset-id', '1'], ['create', '--name', 'test', '--tag', '1'],
-        ['create', '--name', 'test', '--image', 'ssupload:?id=1', '--image', 'ssupload:?id=2', '--image', 'ssupload:?id=3', '--image', 'ssupload:?id=4'],
-        ['update', '42'], ['update', '42', '--label', '7', '--clear-labels'], ['update', '42', '--image', 'missing.png'], ['update', '42', '--label', '0'],
-        ['list', '--source', 'official'], ['list', '--page', '1', '--page-token', 'next'], ['list', '--pagesz', '9'],
-        ['search'], ['search', '--keyword', ''], ['search', '--tag', '1'], ['search', '--keyword', 'test', '--pagesz', '0'],
-        ['favorites', '--pagesz', '101'], ['favorite', '42', '--source', 'official'], ['tags'],
-    ]
-    cases += [('invalid-%02d' % i, ['element', *command], {}) for i, command in enumerate(invalid)]
-    results = []
-    for label, command, options in cases:
-        baseline = run(args.main, None, command, fixture, options)
-        default = run(args.current, None, command, fixture, options)
-        off = run(args.current, 'false', command, fixture, options)
-        results.append({'name': label, 'args': command, 'options': options, 'default_equal': baseline == default, 'false_equal': baseline == off, 'main': baseline, 'default': default, 'false': off})
     # Independent V2 probes complement the strict Rust service-contract tests.
     probes = []
     commands = [(a + '-help', ['element', a, '--help'], {}) for a in actions + ['tags']]
@@ -232,7 +162,11 @@ def main():
         ('unfavorite-official', ['element', 'unfavorite', '42', '--source', 'official'], {}),
     ]
     for label, command, options in commands:
-        probes.append({'name': label, 'args': command, 'result': run(args.current, 'true', command, fixture, options)})
+        baseline = run(args.current, None, command, fixture, options)
+        variants = {mode: run(args.current, mode, command, fixture, options)
+                    for mode in ['false', 'true', 'invalid']}
+        probes.append({'name': label, 'args': command, 'result': baseline,
+                       'retired_switch_results': variants})
     # Independently assert the agreed V2 behavior; probes alone are not proof.
     checks = []
     observed = {p['name']: p['result'] for p in probes}
@@ -241,6 +175,8 @@ def main():
     def requests(name): return observed[name]['requests']
     def output(name): return observed[name]['stdout']
     for probe in probes:
+        for mode, result in probe['retired_switch_results'].items():
+            check('switch-independent:' + probe['name'] + ':' + mode, result == probe['result'], result)
         check('command-success:' + probe['name'], probe['result']['exit_code'] == 0, probe['name'])
     routes = {
         'tags': [('GET', '/vidu/v1/material/elements/tags')],
@@ -312,13 +248,13 @@ def main():
     check('update-category-help', '--tag' in output('update-help'), output('update-help'))
     patch = requests('update-tag')[-1]['body']
     check('update-category-mask', requests('update-tag')[-1]['query'] == [('mask', 'tag_ids')] and patch['tag_ids'] == ['7'] and 'components' not in patch, patch)
-    report = {'baseline_binary_sha256': hashlib.sha256(args.main.read_bytes()).hexdigest(), 'current_binary_sha256': hashlib.sha256(args.current.read_bytes()).hexdigest(), 'differential': results, 'v2_probes': probes, 'v2_checks': checks}
+    report = {'current_binary_sha256': hashlib.sha256(args.current.read_bytes()).hexdigest(), 'probes': probes, 'checks': checks}
     args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n')
     fixture.shutdown()
     fixture.server_close()
-    failures = [item['name'] for item in results if not item['default_equal'] or not item['false_equal']]
-    print(json.dumps({'differential_cases': len(results), 'default_pass': sum(x['default_equal'] for x in results), 'false_pass': sum(x['false_equal'] for x in results), 'failures': failures, 'v2_probes': len(probes), 'v2_checks': len(checks), 'v2_check_failures': [c['name'] for c in checks if not c['passed']]}, ensure_ascii=False))
-    return bool(failures) or any(not item["passed"] for item in checks)
+    failures = [c['name'] for c in checks if not c['passed']]
+    print(json.dumps({'probes': len(probes), 'checks': len(checks), 'failures': failures}, ensure_ascii=False))
+    return bool(failures)
 
 
 if __name__ == '__main__':
