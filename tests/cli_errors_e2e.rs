@@ -432,43 +432,23 @@ fn element_help_documents_sources_and_single_category_editing() {
         .stdout(contains("--clear-labels"));
 }
 
+/// The retired environment switch must not change help or command availability.
 #[test]
-fn default_element_help_and_validation_preserve_legacy_contract() {
-    cli()
-        .args(["element", "create", "--help"])
-        .assert()
-        .success()
-        .stdout(contains("--style"))
-        .stdout(contains("--tag").not())
-        .stdout(contains("--asset-id").not())
-        .stdout(contains("VIDU_ELEMENT_PLATFORM_ASSETS").not());
-    cli()
-        .args(["element", "--help"])
-        .assert()
-        .success()
-        .stdout(contains("tags").not());
-    cli()
-        .args(["element", "list", "--help"])
-        .assert()
-        .success()
-        .stdout(contains("--source").not());
-    cli()
-        .args(["element", "create", "--name", "test", "--asset-id", "42"])
-        .assert()
-        .code(2)
-        .stderr(contains("unexpected argument"));
-    cli()
-        .env("VIDU_ELEMENT_PLATFORM_ASSETS", "true")
-        .args(["element", "create", "--help"])
-        .assert()
-        .success()
-        .stdout(contains("--asset-id"));
-    cli()
-        .env("VIDU_ELEMENT_PLATFORM_ASSETS", "invalid")
-        .args(["element", "create", "--help"])
-        .assert()
-        .code(2)
-        .stderr(contains("must be true or false"));
+fn element_help_is_public_regardless_of_retired_switch() {
+    for switch in [None, Some("false"), Some("true"), Some("invalid")] {
+        for action in ["create", "update", "list", "search", "favorites"] {
+            let mut command = cli();
+            if let Some(value) = switch {
+                command.env("VIDU_ELEMENT_PLATFORM_ASSETS", value);
+            }
+            command
+                .args(["element", action, "--help"])
+                .assert()
+                .success()
+                .stdout(contains("--tag"))
+                .stdout(contains("VIDU_ELEMENT_PLATFORM_ASSETS").not());
+        }
+    }
 }
 
 /// Phase 19 requires SD2.0 video pixel counts in addition to valid containers.

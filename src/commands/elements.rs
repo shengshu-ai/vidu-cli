@@ -600,8 +600,7 @@ fn copy_edition(element: &Value, item: &mut Value) {
     }
 }
 
-/// JSON keeps the numeric API field. Human-readable names are table-only and
-/// scoped to the new subject commands so legacy output remains unchanged.
+/// JSON keeps the numeric API field; tables display human-readable generation names.
 fn format_edition(element: &mut Value) {
     let edition = element.get("edition");
     let number = edition

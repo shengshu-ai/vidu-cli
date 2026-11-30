@@ -153,7 +153,6 @@ impl Mock {
             .env("VIDU_TOKEN", "e2e-test-token")
             .env_remove("VIDU_DEBUG")
             .env_remove("VIDU_ELEMENT_PLATFORM_ASSETS")
-            .env("VIDU_ELEMENT_PLATFORM_ASSETS", "true")
             .envs(env.iter().copied())
             .timeout(Duration::from_secs(12))
             .args(args)
@@ -3109,19 +3108,6 @@ fn element_single_tag_and_service_owned_style_reject_invalid_cli_inputs() {
     server.finish();
 }
 
-/// The old protocol keeps its original schema and rejects the new category flag.
-#[test]
-fn legacy_element_update_rejects_taxonomy_change_before_http() {
-    let server = Mock::new(|_| vec![]);
-    let output = server.run_env(
-        &["element", "update", "42", "--name", "new", "--tag", "1"],
-        &[("VIDU_ELEMENT_PLATFORM_ASSETS", "false")],
-    );
-    assert_eq!(output.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("--tag"));
-    server.finish();
-}
-
 /// Use the proto spelling tag_ids in the V2 query FieldMask; the element field
 /// stays tag_ids. Standalone and combined edits use a single V2 write.
 #[test]
@@ -3647,68 +3633,6 @@ fn search_validates_conditions_and_source_before_http() {
             .status
             .code(),
         Some(2)
-    );
-    server.finish();
-}
-
-/// The default/explicit V1 flow must remain preprocess then legacy create,
-/// with no platform asset registration or taxonomy requirement.
-#[test]
-fn legacy_element_create_keeps_original_write_protocol() {
-    let components = json!([{"content":"ssupload:?id=old","src_img":"ssupload:?id=old","content_type":"image","type":"main"}]);
-    let server = Mock::new(|_| {
-        vec![
-        get("/vidu/v1/material/elements/create/check", json!({})).query(&[("name", "old character")]),
-        Step::json("POST", "/vidu/v1/material/elements/pre-process", json!({"id":"42","creator_id":"7","recaption":{"style":"realistic","description":"generated"}}))
-            .body(json!({"components":components,"name":"old character","type":"user"})),
-        Step::json("POST", "/vidu/v1/material/elements", json!({"id":"42","version":"1"}))
-            .body(json!({"id":"42","name":"old character","modality":"image","type":"user","components":components,"creator_id":"7","recaption":{"style":"realistic","description":"generated"}})),
-    ]
-    });
-    assert_eq!(
-        envelope(
-            &server.run_env(
-                &[
-                    "element",
-                    "create",
-                    "--name",
-                    "old character",
-                    "--image",
-                    "ssupload:?id=old"
-                ],
-                &[("VIDU_ELEMENT_PLATFORM_ASSETS", "false")]
-            ),
-            true
-        ),
-        json!({"ok":true,"id":"42","version":"1"})
-    );
-    server.finish();
-}
-
-#[test]
-fn legacy_element_name_update_stays_on_v1_and_preserves_raw_detail() {
-    let current = json!({"id":"42","name":"old","modality":"image","recaption":{"style":"realistic","description":"old"},});
-    let server = Mock::new(|_| {
-        vec![
-        get("/vidu/v1/material/elements/detail/42", json!({"element":current})),
-        Step::json("PUT", "/vidu/v1/material/elements/42", json!({"version":"2"}))
-            .body(json!({"mask":"name","element":{"id":"42","name":"renamed","modality":"image","recaption":{"style":"realistic","description":"old"}}})),
-        get("/vidu/v1/material/elements/detail/42", json!({"element":current})),
-    ]
-    });
-    envelope(
-        &server.run_env(
-            &["element", "update", "42", "--name", "renamed"],
-            &[("VIDU_ELEMENT_PLATFORM_ASSETS", "false")],
-        ),
-        true,
-    );
-    let detail = envelope(
-        &server.run_env(
-            &["element", "get", "42"],
-            &[("VIDU_ELEMENT_PLATFORM_ASSETS", "false")],
-        ),
-        true,
     );
     server.finish();
 }

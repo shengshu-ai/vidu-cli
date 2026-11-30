@@ -405,50 +405,11 @@ vidu-cli quota records --page 0 --pagesz 20
 
 ### 素材
 
-管理可复用的角色/参考素材：
-
-```bash
-# 检查素材名称是否可用
-vidu-cli element check --name "mychar"
-
-# 预处理素材图片
-vidu-cli element preprocess --name "mychar" --image ./char.jpg --type user
-
-# 创建素材（支持 1-3 张图片；内部自动执行 检查 → 上传 → 预处理 → 创建）
-vidu-cli element create --name "mychar" --image ./char.jpg \
-  --description "我的角色" --style "动漫"
-
-# 列出个人素材
-vidu-cli element list --keyword "char" --page 0 --pagesz 20
-
-# 搜索社区素材
-vidu-cli element search --keyword "动漫女孩" --sort-by recommend --pagesz 20
-```
-
-个人素材列表支持 `--keyword`，默认第一页；`--page-token` 使用响应中的 `next_page_token`，与显式 `--page` 互斥。数字页兼容模式由 CLI 顺序获取游标，较深页会产生多次请求。个人素材的 `--pagesz` 范围为 10–100，默认 20。
-
-```bash
-vidu-cli element list --keyword "char" --page-token "$NEXT_PAGE_TOKEN" --pagesz 20
-vidu-cli element get 42
-vidu-cli element update 42 --name "新角色" --label 1 --label 2 --recaption "新的角色描述"
-vidu-cli element update 42 --clear-labels
-vidu-cli element delete 42
-vidu-cli element search --keyword "夏日" --category "character" --topic "summer"
-vidu-cli element favorite 42
-vidu-cli element favorites --pagesz 20
-vidu-cli element unfavorite 42
-```
-
-`--label` 接收数字标签 ID 并整体替换标签集合，与 `--clear-labels` 互斥。`--recaption` 修改描述并保留原 style。更新至少需要一项变更；共享投稿、版本和删除权限由服务端校验。收藏命令接收素材 ID，由 CLI 内部查询 share ID。`element favorites` 是独立的游标列表，只接收分页参数，不接收搜索条件。
-
-#### 平台资产模式
-
-设置 `VIDU_ELEMENT_PLATFORM_ASSETS=true` 后使用以下主体流程。未设置或设为 `false` 时，上面的原有命令行为和帮助保持不变。
+管理个人、官方和社区主体。以下命令对所有用户可用，不需要配置环境开关。
 
 `element create` 创建第二代图片主体。必须从 `element tags` 选择一个分类，并传入 1–3 张本地图片、HTTP 图片地址，或已有平台资产 ID；图片输入和资产 ID 不能混用。第一项为主图，其他为辅助图。不传描述时由服务端生成。创建不提供 `--edition` 或 `--style`。
 
 ```bash
-export VIDU_ELEMENT_PLATFORM_ASSETS=true
 vidu-cli element tags
 vidu-cli element create --name "商品" --tag "$TAG_ID" --image ./product.png
 vidu-cli element create --name "商品" --tag "$TAG_ID" --asset-id "$ASSET_ID"

@@ -406,50 +406,11 @@ vidu-cli quota records --page 0 --pagesz 20
 
 ### Element
 
-Manage reusable character/material elements:
-
-```bash
-# Check if element name is available
-vidu-cli element check --name "mychar"
-
-# Pre-process element image
-vidu-cli element preprocess --name "mychar" --image ./char.jpg --type user
-
-# Create element (1-3 images supported; runs check → upload → preprocess → create internally)
-vidu-cli element create --name "mychar" --image ./char.jpg \
-  --description "My character" --style "anime"
-
-# List your elements
-vidu-cli element list --keyword "char" --page 0 --pagesz 20
-
-# Search community elements
-vidu-cli element search --keyword "anime girl" --sort-by recommend --pagesz 20
-```
-
-Personal element lists support `--keyword`. Use the returned `next_page_token` with `--page-token`, which conflicts with an explicit `--page`. Numeric page compatibility walks cursors sequentially, so deeper pages require more requests. Personal list `--pagesz` accepts 10–100 and defaults to 20.
-
-```bash
-vidu-cli element list --keyword "char" --page-token "$NEXT_PAGE_TOKEN" --pagesz 20
-vidu-cli element get 42
-vidu-cli element update 42 --name "New character" --label 1 --label 2 --recaption "A new character description"
-vidu-cli element update 42 --clear-labels
-vidu-cli element delete 42
-vidu-cli element search --keyword "summer" --category "character" --topic "summer"
-vidu-cli element favorite 42
-vidu-cli element favorites --pagesz 20
-vidu-cli element unfavorite 42
-```
-
-`--label` takes numeric label IDs and replaces the label set; it conflicts with `--clear-labels`. `--recaption` changes the description while preserving its style. Updates require at least one change; the server checks sharing, version, and deletion rules. Favorites take an element ID and resolve the share ID internally. `element favorites` is a separate cursor list accepting pagination only, without search filters.
-
-#### Platform asset mode
-
-Set `VIDU_ELEMENT_PLATFORM_ASSETS=true` to use the subject workflows below. When unset or `false`, the existing commands above keep their behavior and help.
+Manage personal, official, and community elements. These commands are available to all users without an environment switch.
 
 `element create` creates a second-generation image element. Supply one category from `element tags` and 1–3 local images, HTTP image URLs, or existing platform asset IDs. Image inputs and asset IDs cannot be combined. The first input is the main image; the remaining inputs are auxiliary. The service generates a description when omitted. Creation does not accept `--edition` or `--style`.
 
 ```bash
-export VIDU_ELEMENT_PLATFORM_ASSETS=true
 vidu-cli element tags
 vidu-cli element create --name "Product" --tag "$TAG_ID" --image ./product.png
 vidu-cli element create --name "Product" --tag "$TAG_ID" --asset-id "$ASSET_ID"
