@@ -153,6 +153,7 @@ impl Mock {
             .env("VIDU_TOKEN", "e2e-test-token")
             .env_remove("VIDU_DEBUG")
             .env_remove("VIDU_ELEMENT_PLATFORM_ASSETS")
+            .env_remove("VIDU_CREATION_SOURCE")
             .envs(env.iter().copied())
             .timeout(Duration::from_secs(12))
             .args(args)
@@ -214,6 +215,57 @@ fn envelope(output: &Output, success: bool) -> Value {
         serde_json::from_slice(&output.stdout).expect("stdout must contain exactly one JSON value");
     assert_eq!(value["ok"], success);
     value
+}
+
+#[test]
+fn task_submission_uses_creation_source_as_app_name() {
+    for (source, expected) in [
+        (None, "ViduCLI"),
+        (Some("HarnessAgent"), "HarnessAgent"),
+        (Some("Custom Runner"), "Custom Runner"),
+        (Some(""), "ViduCLI"),
+        (Some("   "), "ViduCLI"),
+        (Some("来源"), "ViduCLI"),
+        (Some("bad\tvalue"), "ViduCLI"),
+        (Some("bad\r\nvalue"), "ViduCLI"),
+    ] {
+        let server = Mock::new(|_| {
+            vec![
+                Step::json("POST", "/vidu/v1/tasks", json!({"id":"source-task"})).check(
+                    move |request| {
+                        assert_eq!(
+                            request.headers.get("x-appname").map(String::as_str),
+                            Some(expected)
+                        );
+                    },
+                ),
+            ]
+        });
+        let env: Vec<_> = source
+            .map(|value| vec![("VIDU_CREATION_SOURCE", value)])
+            .unwrap_or_default();
+        envelope(
+            &server.run_env(
+                &[
+                    "task",
+                    "submit",
+                    "--type",
+                    "text2image",
+                    "--model-version",
+                    "3.2_image_2_5_fast",
+                    "--prompt",
+                    "cat",
+                    "--resolution",
+                    "1080p",
+                    "--schedule-mode",
+                    "normal",
+                ],
+                &env,
+            ),
+            true,
+        );
+        server.finish();
+    }
 }
 
 #[test]
@@ -478,8 +530,10 @@ fn reference_video_color_repair_failure_falls_back_to_original_upload() {
             .body(json!({"scene":"vidu","metadata":{
                 "image-width":"864","image-height":"486","duration":"5"
             }})),
-            Step::json("PUT", "/blob/reference.mp4", json!({}))
-                .check(move |request| assert_eq!(request.body, original)),
+            Step::json("PUT", "/blob/reference.mp4", json!({})).check(move |request| {
+                assert_eq!(request.body, original);
+                assert!(!request.headers.contains_key("x-appname"));
+            }),
             Step::json("PUT", "/tools/v1/files/uploads/123/finish", json!({}))
                 .body(json!({"etag":"test-etag","id":"123"})),
             Step::json("POST", "/vidu/v1/tasks", json!({"id":"reference-task"})).check(|request| {
