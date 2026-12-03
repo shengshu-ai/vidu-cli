@@ -84,6 +84,7 @@ vidu-cli task submit --type <TYPE> --prompt <PROMPT> \
 | `--resolution` | Drama/Wan 3: 720p; legacy submit models: required | Supported output size. Cost queries keep the legacy 1080p default |
 | `--aspect-ratio` | Drama/Wan: 16:9; otherwise backend default | Images accept positive `w:h` or `auto`; model `3.1` is limited to 1:10–10:1. Image 2.5 includes `3:2`, `2:3`, `21:9`, `9:21`. Ordinary Vidu video forwards positive `w:h`; SD2.0/Wan include `21:9` / `adaptive`; SD2.5 retains the five standard ratios |
 | `--schedule-mode` | auto | `nopeak` uses off-peak quota subject to server eligibility, remaining quota, and task/model rules; `claw_pass` uses pass quota; `normal` uses credits. Q4 defaults to `normal`, rejects `claw_pass`, and accepts `nopeak` subject to server rules. SD rejects `nopeak`; Drama/Wan 3 support only `normal` credits. Other models auto-detect an active claw pass, otherwise use `normal` |
+| `--nopeak-accelerated` | account preference | With `nopeak`, `true` uses credits to accelerate and `false` uses low speed. An account without a saved choice must confirm first. Ignored for other schedule modes. |
 | `--with-audio` | unchanged | Generate audio in video output on supported models. `--with-audio` enables; `--with-audio=false` disables. Available on `submit`, `cost` and `rerun`; separate from reference input `--audio` |
 | `--audio` | - | Reference audio for `character2video` with SD (`3.2_a`), Q4, Drama, or Wan 3. SD/Q4: at most 3 files, WAV/MP3; SD ≤15 MiB and Q4 ≤20 MiB each. Drama: at most 10 files, local WAV/MP3 ≤15 MiB, rounded duration 4–30s each and ≤30s total. Q4: rounded duration 1–16s each. SD: rounded duration 2–15s each and ≤15s total. Wan 3: at most 5 files, ≤15 MiB each and ≤15s total, with no specified per-file minimum duration |
 | `--transition` | - | For `img2video` / `headtailimg2video`: `3.0` uses `creative` / `stable` (`img2video` defaults to `stable`, head/tail omission stays omitted), `3.1` / `3.2` select variants with `pro` / `speed`; `img2video` on 3.0/3.1/3.2 requires a transition, while first/last-frame mode allows omission; `character2video 3.2` requires a transition (`pro` / `speed` / `pro_ad` select its variants) (marketing mode: 3–16s); `text2video 3.2` uses `pro` / `speed` for variant selection; other known protocol values are also forwarded. Known values are forwarded unchanged for backend trials, entitlement and pricing; Q4 clears it later and Drama/Wan do not use it for generation |
@@ -491,3 +492,36 @@ vidu-cli task submit --type character2video --model-version viduq3.1-drama-std \
   --prompt "A cinematic scene" --image ./reference.png --video ./reference.mp4 \
   --material hero:123:1 --duration 30 --resolution 720p --wait
 ```
+
+### Off-peak confirmation and batch acceleration
+
+For `--schedule-mode nopeak`, the CLI reads the authenticated account's shared preference. A new account is quoted the accelerated credit cost and receives `NopeakConfirmationRequired`; **no generation request is submitted**. Show the cost and low-speed notice to the user, ask them to choose, then repeat the generation command with `--nopeak-accelerated=true` or `--nopeak-accelerated=false` only after their confirmation. Do not interpret the recommended accelerated default as consent.
+
+An accelerated choice becomes the account default across machines and agents. Subsequent accelerated calls still display the current credit cost. Low-speed confirmation is limited to three successful submissions per account in total, including the initial choice; switching to acceleration does not reset the count. After three choices, unspecified calls use the saved mode with a low-speed reminder when applicable. Choices and counts are saved only after task creation succeeds; failed creation does not change them. An explicit choice overrides the saved default. `task rerun` uses the current account choice rather than copying an old task's acceleration setting. `task cost`, `task tts-cost`, and `task lip-sync-cost` are read-only; quoting never saves a choice or increases its count.
+
+`task compose --schedule-mode nopeak` uses the same confirmation and account preference flow and accepts `--nopeak-accelerated=true/false`. Its current backend credit rule is zero; even a zero-credit quote requires the initial mode confirmation. Compose continues to use the existing off-peak queue and its existing cancellation rules.
+
+```sh
+# Request a quote and, if needed, user confirmation before creating anything.
+vidu-cli task submit --type text2video --model-version 3.2 \
+  --prompt "A sunrise" --duration 8 --resolution 1080p --schedule-mode nopeak
+
+# After the user confirms accelerated generation:
+vidu-cli task submit --type text2video --model-version 3.2 \
+  --prompt "A sunrise" --duration 8 --resolution 1080p --schedule-mode nopeak \
+  --nopeak-accelerated=true
+
+# After the user chooses low speed, use the same command with:
+# --nopeak-accelerated=false
+
+# Quote existing queued low-speed tasks; does not charge or accelerate.
+vidu-cli task accelerate 1001 1002
+# After displaying the per-task quote and total and obtaining confirmation:
+vidu-cli task accelerate 1001 1002 --confirm
+```
+
+Batch acceleration preserves per-task results. Only tasks eligible under the existing backend queue rules can accelerate. At least one successful acceleration also saves the account's accelerated default; an entirely failed batch does not change it. The execution request contains task IDs only; the backend checks eligibility and the current price again.
+
+The server applies the account rollout to CLI requests. Outside the rollout, only low-speed off-peak is available; explicit acceleration, acceleration quotes, and batch acceleration are rejected. Inside the rollout, an old CLI generation request missing `settings.nopeak_accelerated` (top-level `nopeak_accelerated` for Compose) receives `CliUpgradeRequired`. Ask the user to confirm updating through their original installation channel, update, then retry. App, Web, cloud MCP, normal generation, and pass mode keep their existing behavior.
+
+Insufficient credits never cause an automatic downgrade or resubmission. Ask the user to add credits or explicitly choose low speed. Write requests are not automatically retried. The existing backend controls the accelerated price, rounding, off-peak quota, queue priority, waiting configuration, cancellation and failure refunds; the CLI does not calculate or submit a debit amount.

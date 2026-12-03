@@ -4256,3 +4256,500 @@ fn phase19_seedance_and_wan_references_are_forwarded() {
         server.finish();
     }
 }
+
+fn cli_nopeak_preference(enabled: bool, required: bool, remembered: Option<bool>) -> Step {
+    let mut value = json!({"can_accelerate":enabled,"confirmation_required":required});
+    if let Some(mode) = remembered {
+        value["nopeak_accelerated"] = json!(mode);
+    }
+    get("/vidu/v1/tasks/nopeak/cli-preference", value)
+}
+
+const CLI_COMPOSE_TIMELINE: &str = r#"{"video_tracks":[{"video_track_clips":[{"type":"Video","media_id":"ssupload:?id=demo","out":5,"timeline_in":0,"timeline_out":5}]}]}"#;
+
+fn cli_compose_quote(credits: i64) -> Step {
+    get(
+        "/vidu/v1/tasks/credits",
+        json!({"cost_credits":credits,"current_credits":100}),
+    )
+    .query(&[
+        ("type", "clip_compose"),
+        ("settings.schedule_mode", "nopeak"),
+        ("settings.sample_count", "1"),
+        ("settings.nopeak_accelerated", "true"),
+    ])
+}
+
+fn cli_compose_submit(schedule: &'static str, accelerated: Option<bool>) -> Step {
+    Step::json(
+        "POST",
+        "/vidu/v1/clip/compose",
+        json!({"job":{"task_id":"1001"}}),
+    )
+    .check(move |request| {
+        let mut expected = json!({
+            "timeline": serde_json::from_str::<Value>(CLI_COMPOSE_TIMELINE).unwrap(),
+            "schedule_mode": schedule,
+        });
+        if let Some(mode) = accelerated {
+            expected["nopeak_accelerated"] = json!(mode);
+        }
+        assert_eq!(request.json(), expected);
+    })
+}
+
+#[test]
+fn cli_compose_nopeak_requires_confirmation_even_at_zero_cost() {
+    for remembered in [None, Some(false)] {
+        let server = Mock::new(|_| {
+            vec![
+                cli_nopeak_preference(true, true, remembered),
+                cli_compose_quote(0),
+            ]
+        });
+        let data = envelope(
+            &server.run(&[
+                "task",
+                "compose",
+                "--timeline",
+                CLI_COMPOSE_TIMELINE,
+                "--schedule-mode",
+                "nopeak",
+            ]),
+            false,
+        );
+        assert_eq!(data["error"]["code"], "NopeakConfirmationRequired");
+        assert_eq!(data["error"]["fields"]["cost_credits"], 0);
+        server.finish();
+    }
+}
+
+#[test]
+fn cli_compose_nopeak_uses_shared_preference_and_top_level_choice() {
+    for (enabled, required, remembered, explicit, expected) in [
+        (true, true, None, Some(true), Some(true)),
+        (true, false, Some(true), None, Some(true)),
+        (true, true, None, Some(false), Some(false)),
+        (true, false, Some(false), None, Some(false)),
+        (false, false, None, None, Some(false)),
+        (false, false, None, Some(false), Some(false)),
+        (false, false, None, Some(true), None),
+    ] {
+        let server = Mock::new(|_| {
+            let mut steps = vec![cli_nopeak_preference(enabled, required, remembered)];
+            if let Some(mode) = expected {
+                if mode {
+                    // Trust the backend quote; do not hardcode the current zero-price rule.
+                    steps.push(cli_compose_quote(7));
+                }
+                steps.push(cli_compose_submit("nopeak", Some(mode)));
+            }
+            steps
+        });
+        let mut args = vec![
+            "task",
+            "compose",
+            "--timeline",
+            CLI_COMPOSE_TIMELINE,
+            "--schedule-mode",
+            "nopeak",
+        ];
+        match explicit {
+            Some(true) => args.push("--nopeak-accelerated=true"),
+            Some(false) => args.push("--nopeak-accelerated=false"),
+            None => {}
+        }
+        let data = envelope(&server.run(&args), expected.is_some());
+        if let Some(mode) = expected {
+            assert_eq!(data["task_id"], "1001");
+            assert_eq!(data["cost_credits"], if mode { 7 } else { 0 });
+        } else {
+            assert_eq!(data["error"]["code"], "CliNopeakAccelerationUnavailable");
+        }
+        server.finish();
+    }
+}
+
+#[test]
+fn cli_compose_other_modes_preserve_request_without_preference_calls() {
+    for mode in ["normal", "claw_pass"] {
+        let server = Mock::new(|_| vec![cli_compose_submit(mode, None)]);
+        let data = envelope(
+            &server.run(&[
+                "task",
+                "compose",
+                "--timeline",
+                CLI_COMPOSE_TIMELINE,
+                "--schedule-mode",
+                mode,
+                "--nopeak-accelerated=true",
+            ]),
+            true,
+        );
+        assert_eq!(data, json!({"ok":true,"task_id":"1001"}));
+        server.finish();
+    }
+}
+
+fn cli_nopeak_args(action: &'static str) -> Vec<&'static str> {
+    let mut args = vec![
+        "task",
+        action,
+        "--type",
+        "text2video",
+        "--model-version",
+        "3.2",
+        "--duration",
+        "8",
+        "--resolution",
+        "1080p",
+        "--sample-count",
+        "2",
+        "--schedule-mode",
+        "nopeak",
+    ];
+    if action == "submit" {
+        args.extend(["--prompt", "test"]);
+    }
+    args
+}
+fn cli_nopeak_quote(credits: i64, balance: i64) -> Step {
+    get(
+        "/vidu/v1/tasks/credits",
+        json!({"cost_credits":credits,"current_credits":balance,"can_submit":balance>=credits}),
+    )
+    .query(&[
+        ("type", "text2video"),
+        ("settings.model_version", "3.2"),
+        ("settings.duration", "8"),
+        ("settings.resolution", "1080p"),
+        ("settings.sample_count", "2"),
+        ("settings.codec", "h265"),
+        ("settings.schedule_mode", "nopeak"),
+        ("settings.nopeak_accelerated", "true"),
+    ])
+}
+fn cli_nopeak_submit(mode: bool) -> Step {
+    Step::json("POST", "/vidu/v1/tasks", json!({"id":"1001"})).check(move |request| {
+        let body = request.json();
+        assert_eq!(body["settings"]["nopeak_accelerated"], mode);
+        assert_eq!(body["settings"]["schedule_mode"], "nopeak");
+        assert_eq!(body["settings"]["sample_count"], 2);
+        assert_eq!(
+            body["input"]["prompts"],
+            json!([{"type":"text","content":"test"}])
+        );
+        assert!(request.headers["user-agent"].starts_with("viduclawbot/"));
+    })
+}
+
+#[test]
+fn cli_nopeak_first_and_first_three_low_speed_calls_require_confirmation_without_post() {
+    for remembered in [None, Some(false)] {
+        let server = Mock::new(|_| {
+            vec![
+                cli_nopeak_preference(true, true, remembered),
+                cli_nopeak_quote(80, 200),
+            ]
+        });
+        let data = envelope(&server.run(&cli_nopeak_args("submit")), false);
+        assert_eq!(data["error"]["code"], "NopeakConfirmationRequired");
+        assert_eq!(data["error"]["fields"], json!({"cost_credits":80}));
+        assert!(data["error"]["message"].as_str().unwrap().contains("90%"));
+        server.finish();
+    }
+}
+
+#[test]
+fn cli_nopeak_explicit_and_remembered_acceleration_use_server_total_cost() {
+    for explicit in [false, true] {
+        let server = Mock::new(|_| {
+            vec![
+                cli_nopeak_preference(true, explicit, if explicit { None } else { Some(true) }),
+                cli_nopeak_quote(80, 200),
+                cli_nopeak_submit(true),
+            ]
+        });
+        let mut args = cli_nopeak_args("submit");
+        if explicit {
+            args.push("--nopeak-accelerated=true");
+        }
+        let output = server.run(&args);
+        let data = envelope(&output, true);
+        assert_eq!(data["task_id"], "1001");
+        assert_eq!(data["cost_credits"], 80); // already a 2-sample total, never multiply twice
+        assert!(String::from_utf8_lossy(&output.stderr).contains("80"));
+        server.finish();
+    }
+}
+
+#[test]
+fn cli_nopeak_explicit_low_speed_and_fourth_call_submit_without_paid_quote() {
+    for (explicit, required) in [(true, true), (false, false)] {
+        let server = Mock::new(|_| {
+            vec![
+                cli_nopeak_preference(true, required, Some(false)),
+                cli_nopeak_submit(false),
+            ]
+        });
+        let mut args = cli_nopeak_args("submit");
+        if explicit {
+            args.push("--nopeak-accelerated=false");
+        }
+        let data = envelope(&server.run(&args), true);
+        assert_eq!(data["cost_credits"], 0);
+        if required {
+            assert!(data["message"].as_str().unwrap().contains("90%"));
+        } else {
+            assert_eq!(
+                data["message"],
+                "低速模式预计生成时间6小时以上，可使用积分加速"
+            );
+        }
+        server.finish();
+    }
+}
+
+#[test]
+fn cli_nopeak_outside_rollout_is_low_speed_and_explicit_acceleration_is_blocked() {
+    for explicit in [None, Some(false), Some(true)] {
+        let server = Mock::new(|_| {
+            let mut steps = vec![cli_nopeak_preference(false, false, None)];
+            if explicit != Some(true) {
+                steps.push(cli_nopeak_submit(false));
+            }
+            steps
+        });
+        let mut args = cli_nopeak_args("submit");
+        if let Some(mode) = explicit {
+            args.push(if mode {
+                "--nopeak-accelerated=true"
+            } else {
+                "--nopeak-accelerated=false"
+            });
+        }
+        let data = envelope(&server.run(&args), explicit != Some(true));
+        if explicit == Some(true) {
+            assert_eq!(data["error"]["code"], "CliNopeakAccelerationUnavailable");
+        } else {
+            assert_eq!(data["cost_credits"], 0);
+        }
+        server.finish();
+    }
+}
+
+#[test]
+fn cli_nopeak_insufficient_credits_never_posts_or_falls_back() {
+    let server = Mock::new(|_| {
+        vec![
+            cli_nopeak_preference(true, false, Some(true)),
+            cli_nopeak_quote(80, 79),
+        ]
+    });
+    let data = envelope(&server.run(&cli_nopeak_args("submit")), false);
+    assert_eq!(data["error"]["code"], "CreditsNotEnough");
+    assert_eq!(data["error"]["fields"]["cost_credits"], 80);
+    server.finish();
+}
+
+#[test]
+fn cli_nopeak_cost_is_read_only_and_uses_shared_acceleration_preference() {
+    let server = Mock::new(|_| {
+        vec![
+            cli_nopeak_preference(true, true, None),
+            cli_nopeak_quote(80, 200),
+        ]
+    });
+    let data = envelope(&server.run(&cli_nopeak_args("cost")), true);
+    assert_eq!(data["cost_credits"], 80);
+    server.finish();
+}
+
+#[test]
+fn cli_nopeak_batch_quotes_before_confirmation_and_enable_sends_ids_only() {
+    let quote = json!({"items":[{"task_id":"1001","can_accelerate":true,"cost_credits":40},
+        {"task_id":"1002","can_accelerate":false,"cost_credits":0}],"total_cost_credits":40});
+    for confirmed in [false, true] {
+        let server = Mock::new(|_| {
+            let mut steps = vec![
+                cli_nopeak_preference(true, false, Some(false)),
+                Step::json(
+                    "POST",
+                    "/vidu/v1/tasks/nopeak/acceleration/quote",
+                    quote.clone(),
+                )
+                .body(json!({"task_ids":["1001","1002"]})),
+            ];
+            if confirmed {
+                steps.push(Step::json("POST","/vidu/v1/tasks/nopeak/acceleration/enable",json!({"results":[
+                {"task_id":"1001","success":true},{"task_id":"1002","success":false,"err_code":"TaskCannotBeAccelerated"}]}))
+                .body(json!({"task_ids":["1001","1002"]})));
+            }
+            steps
+        });
+        let mut args = vec!["task", "accelerate", "1001", "1002"];
+        if confirmed {
+            args.push("--confirm");
+        }
+        let data = envelope(&server.run(&args), confirmed);
+        if confirmed {
+            assert_eq!(data["results"][0]["success"], true);
+            assert_eq!(data["results"][1]["success"], false);
+        } else {
+            assert_eq!(data["error"]["fields"], quote);
+        }
+        server.finish();
+    }
+
+    let ids: Vec<String> = (1..=101).map(|id| id.to_string()).collect();
+    let server = Mock::new(|_| {
+        vec![
+            cli_nopeak_preference(true, false, Some(false)),
+            Step::json(
+                "POST",
+                "/vidu/v1/tasks/nopeak/acceleration/quote",
+                quote.clone(),
+            )
+            .body(json!({"task_ids": ids})),
+        ]
+    });
+    let mut args = vec!["task", "accelerate"];
+    args.extend(ids.iter().map(String::as_str));
+    let data = envelope(&server.run(&args), false);
+    assert_eq!(data["error"]["fields"], quote);
+    server.finish();
+}
+
+#[test]
+fn cli_nopeak_batch_outside_rollout_is_blocked_before_quote_or_charge() {
+    for confirm in [false, true] {
+        let server = Mock::new(|_| vec![cli_nopeak_preference(false, false, None)]);
+        let mut args = vec!["task", "accelerate", "1001"];
+        if confirm {
+            args.push("--confirm");
+        }
+        let data = envelope(&server.run(&args), false);
+        assert_eq!(data["error"]["code"], "CliNopeakAccelerationUnavailable");
+        server.finish();
+    }
+}
+
+#[test]
+fn cli_nopeak_rerun_requires_a_new_choice_instead_of_copying_historical_acceleration() {
+    let source = json!({"type":"text2video","input":{"prompts":[{"type":"text","content":"test"}]},
+        "settings":{"model_version":"3.2","duration":8,"resolution":"1080p","sample_count":2,"codec":"h265",
+            "schedule_mode":"nopeak","nopeak_accelerated":true}});
+    let server = Mock::new(|_| {
+        vec![
+            get("/vidu/v1/tasks/1000", source),
+            cli_nopeak_preference(true, true, None),
+            cli_nopeak_quote(80, 200),
+        ]
+    });
+    let data = envelope(&server.run(&["task", "rerun", "1000"]), false);
+    assert_eq!(data["error"]["code"], "NopeakConfirmationRequired");
+    server.finish();
+}
+
+#[test]
+fn cli_nopeak_backend_insufficient_credits_is_preserved_without_retry_or_downgrade() {
+    let server = Mock::new(|_| {
+        vec![
+            cli_nopeak_preference(true, false, Some(true)),
+            cli_nopeak_quote(80, 200),
+            Step::json(
+                "POST",
+                "/vidu/v1/tasks",
+                json!({"reason":"CreditsNotEnough","message":"insufficient credits"}),
+            )
+            .status(400)
+            .check(|r| assert_eq!(r.json()["settings"]["nopeak_accelerated"], true)),
+        ]
+    });
+    let data = envelope(&server.run(&cli_nopeak_args("submit")), false);
+    assert_eq!(data["error"]["code"], "CreditsNotEnough");
+    server.finish();
+}
+
+#[test]
+fn cli_nopeak_flag_does_not_change_normal_generation_or_read_preferences() {
+    let server = Mock::new(|_| {
+        vec![
+            Step::json("POST", "/vidu/v1/tasks", json!({"id":"normal-task"})).check(|request| {
+                let body = request.json();
+                assert_eq!(body["settings"]["schedule_mode"], "normal");
+                assert!(body["settings"].get("nopeak_accelerated").is_none());
+            }),
+        ]
+    });
+    let data = envelope(
+        &server.run(&[
+            "task",
+            "submit",
+            "--type",
+            "text2video",
+            "--model-version",
+            "3.2",
+            "--duration",
+            "8",
+            "--resolution",
+            "1080p",
+            "--prompt",
+            "test",
+            "--schedule-mode",
+            "normal",
+            "--nopeak-accelerated=true",
+        ]),
+        true,
+    );
+    assert_eq!(data, json!({"ok":true,"task_id":"normal-task"}));
+    server.finish();
+}
+
+#[test]
+fn cli_nopeak_wait_keeps_credit_cost_in_result() {
+    let server = Mock::new(|_| {
+        vec![
+            cli_nopeak_preference(true, false, Some(true)),
+            cli_nopeak_quote(80, 200),
+            cli_nopeak_submit(true),
+            get(
+                "/vidu/v1/tasks/1001",
+                json!({"id":"1001","state":"success","creations":[]}),
+            ),
+        ]
+    });
+    let mut args = cli_nopeak_args("submit");
+    args.push("--wait");
+    let data = envelope(&server.run(&args), true);
+    assert_eq!(data["cost_credits"], 80);
+    assert!(data["message"].as_str().unwrap().contains("80"));
+    server.finish();
+}
+
+#[test]
+fn cli_nopeak_zero_quote_still_requires_confirmation_and_can_submit_explicitly() {
+    for confirmed in [false, true] {
+        let server = Mock::new(|_| {
+            let mut steps = vec![
+                cli_nopeak_preference(true, true, None),
+                cli_nopeak_quote(0, 0),
+            ];
+            if confirmed {
+                steps.push(cli_nopeak_submit(true));
+            }
+            steps
+        });
+        let mut args = cli_nopeak_args("submit");
+        if confirmed {
+            args.push("--nopeak-accelerated=true");
+        }
+        let data = envelope(&server.run(&args), confirmed);
+        if confirmed {
+            assert_eq!(data["cost_credits"], 0);
+        } else {
+            assert_eq!(data["error"]["code"], "NopeakConfirmationRequired");
+        }
+        server.finish();
+    }
+}
