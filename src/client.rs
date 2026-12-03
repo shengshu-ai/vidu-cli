@@ -239,6 +239,13 @@ pub fn get_headers(extra: Option<&HashMap<String, String>>) -> HashMap<String, S
     let mut headers = HashMap::new();
     headers.insert("Authorization".into(), format!("Token {tok}"));
     headers.insert("Content-Type".into(), "application/json".into());
+    let app_name = env::var("VIDU_CREATION_SOURCE")
+        .ok()
+        .filter(|value| {
+            !value.trim().is_empty() && value.bytes().all(|byte| (b' '..=b'~').contains(&byte))
+        })
+        .unwrap_or_else(|| "ViduCLI".into());
+    headers.insert("X-AppName".into(), app_name);
     headers.insert(
         "User-Agent".into(),
         format!("viduclawbot/1.0 (+{})", base_url()),
