@@ -1,6 +1,8 @@
 use super::tasks;
 use crate::{client, validators};
+use serde::Deserialize;
 use serde_json::{json, Map, Value};
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 const STATES: &[&str] = &[
@@ -493,6 +495,8 @@ fn rerun_body(
     Ok(body)
 }
 
+// Preserve the established generation override mapping shared with the CLI.
+#[allow(clippy::too_many_arguments)]
 pub fn rerun(
     task_id: &str,
     prompt: Option<&str>,
@@ -501,6 +505,7 @@ pub fn rerun(
     duration: Option<i64>,
     resolution: Option<&str>,
     with_audio: Option<bool>,
+    nopeak_accelerated: Option<bool>,
 ) -> Value {
     check_id(task_id);
     if prompt.is_some() && prompt_path.is_some() {
@@ -515,7 +520,7 @@ pub fn rerun(
         None,
         None,
     );
-    let body = rerun_body(
+    let mut body = rerun_body(
         &raw,
         prompt.or(file_prompt.as_deref()),
         model,
@@ -524,13 +529,17 @@ pub fn rerun(
         with_audio,
     )
     .unwrap_or_else(|e| invalid(&e));
-    submission(client::request_json(
-        "POST",
-        &url("tasks"),
-        Some("task_rerun"),
-        Some(&body),
-        None,
-    ))
+    let nopeak_info = prepare_nopeak(&mut body, nopeak_accelerated);
+    attach_nopeak_cost(
+        submission(client::request_json(
+            "POST",
+            &url("tasks"),
+            Some("task_rerun"),
+            Some(&body),
+            None,
+        )),
+        nopeak_info,
+    )
 }
 
 fn terminal(state: &str) -> bool {
@@ -649,7 +658,240 @@ pub fn finish_submission(
             None,
         )
     });
-    wait(id, timeout_secs, 5, output)
+    let mut result = wait(id, timeout_secs, 5, output);
+    for key in ["cost_credits", "message"] {
+        if let Some(value) = data.get(key) {
+            result[key] = value.clone();
+        }
+    }
+    result
+}
+
+const LOW_SPEED_PROMPT: &str = "低速模式预计生成时间6小时以上，推荐使用加速模式 提速 90%以上";
+const LOW_SPEED_REMINDER: &str = "低速模式预计生成时间6小时以上，可使用积分加速";
+
+#[derive(Deserialize)]
+struct NopeakPreference {
+    can_accelerate: bool,
+    confirmation_required: bool,
+    nopeak_accelerated: Option<bool>,
+}
+
+fn nopeak_preference() -> NopeakPreference {
+    let data = client::request_json(
+        "GET",
+        &url("tasks/nopeak/cli-preference"),
+        Some("nopeak_preference"),
+        None,
+        None,
+    );
+    serde_json::from_value(data).unwrap_or_else(|err| {
+        client::fail(
+            "parse_error",
+            &format!("Invalid off-peak preference: {err}"),
+            None,
+            None,
+            None,
+        )
+    })
+}
+
+fn nopeak_unavailable() -> ! {
+    client::fail_with_fields(
+        "api_error",
+        "This account cannot use CLI off-peak acceleration yet",
+        None,
+        Some("CliNopeakAccelerationUnavailable"),
+        None,
+        None,
+        None,
+        None,
+        Some("Use --nopeak-accelerated=false for low-speed off-peak generation."),
+    )
+}
+
+fn resolve_nopeak_mode(preference: &NopeakPreference, explicit: Option<bool>) -> bool {
+    if !preference.can_accelerate {
+        if explicit == Some(true) {
+            nopeak_unavailable();
+        }
+        return false;
+    }
+    explicit.or(preference.nopeak_accelerated).unwrap_or(true)
+}
+
+fn nopeak_quote_params(body: &Value) -> HashMap<String, String> {
+    let mut params = HashMap::from([(
+        "type".into(),
+        body["type"].as_str().unwrap_or_default().into(),
+    )]);
+    if let Some(settings) = body["settings"].as_object() {
+        for (key, value) in settings {
+            if !value.is_null() {
+                params.insert(
+                    format!("settings.{key}"),
+                    value
+                        .as_str()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| value.to_string()),
+                );
+            }
+        }
+    }
+    if let Some(with_audio) = body["input"]["with_audio"].as_bool() {
+        params.insert("input.with_audio".into(), with_audio.to_string());
+    }
+    if body["type"] == "tts" {
+        let text = body["input"]["prompts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|prompt| prompt["type"] == "text")
+            .filter_map(|prompt| prompt["content"].as_str())
+            .collect::<Vec<_>>()
+            .join("");
+        params.insert("text".into(), text);
+    }
+    params
+}
+
+fn quote_nopeak(body: &Value) -> Value {
+    client::request_json(
+        "GET",
+        &url("tasks/credits"),
+        Some("nopeak_quote"),
+        None,
+        Some(&nopeak_quote_params(body)),
+    )
+}
+
+fn nopeak_cost(quote: &Value, field: &str) -> i64 {
+    quote[field]
+        .as_i64()
+        .filter(|value| *value >= 0)
+        .unwrap_or_else(|| {
+            client::fail(
+                "parse_error",
+                &format!("Off-peak quote is missing {field}"),
+                None,
+                None,
+                None,
+            )
+        })
+}
+
+/// Called only after generation validation. Reading preferences/quotes never
+/// records a choice, creates a task, or consumes credits or off-peak quota.
+pub(super) fn prepare_nopeak(body: &mut Value, explicit: Option<bool>) -> Option<Value> {
+    if body["settings"]["schedule_mode"] != "nopeak" {
+        return None;
+    }
+    let preference = nopeak_preference();
+    let accelerated = resolve_nopeak_mode(&preference, explicit);
+    let needs_confirmation =
+        preference.can_accelerate && preference.confirmation_required && explicit.is_none();
+    body["settings"]["nopeak_accelerated"] = json!(accelerated || needs_confirmation);
+    let quote = if accelerated || needs_confirmation {
+        Some(quote_nopeak(body))
+    } else {
+        None
+    };
+    let credits = quote
+        .as_ref()
+        .map(|q| nopeak_cost(q, "cost_credits"))
+        .unwrap_or(0);
+    if needs_confirmation {
+        client::fail_with_fields("confirmation_required", LOW_SPEED_PROMPT, None,
+            Some("NopeakConfirmationRequired"), Some("nopeak_confirmation"),
+            Some(&json!({"cost_credits": credits})), None, None,
+            Some("Show this credit cost to the user and ask them to choose. Only after confirmation, retry with --nopeak-accelerated=true or --nopeak-accelerated=false. No task was submitted."));
+    }
+    if let Some(quote) = &quote {
+        if nopeak_cost(quote, "current_credits") < credits {
+            client::fail_with_fields("api_error", "Insufficient credits for off-peak acceleration", None,
+                Some("CreditsNotEnough"), Some("nopeak_quote"), Some(&json!({"cost_credits":credits})), None, None,
+                Some("Ask the user to add credits or explicitly choose --nopeak-accelerated=false. No task was submitted; low-speed fallback is never automatic."));
+        }
+    }
+    body["settings"]["nopeak_accelerated"] = json!(accelerated);
+    let message = if accelerated {
+        format!("本次闲时积分加速消耗 {credits} 积分，同时消耗闲时额度")
+    } else if !preference.can_accelerate {
+        "低速模式预计生成时间6小时以上".to_string()
+    } else if preference.confirmation_required {
+        LOW_SPEED_PROMPT.to_string()
+    } else {
+        LOW_SPEED_REMINDER.to_string()
+    };
+    eprintln!("{message}");
+    Some(json!({"cost_credits":credits,"message":message}))
+}
+
+/// Cost queries are read-only and do not count as a user confirmation.
+pub(super) fn apply_nopeak_quote_mode(
+    params: &mut HashMap<String, String>,
+    explicit: Option<bool>,
+) {
+    if params.get("settings.schedule_mode").map(String::as_str) == Some("nopeak") {
+        let accelerated = resolve_nopeak_mode(&nopeak_preference(), explicit);
+        params.insert(
+            "settings.nopeak_accelerated".into(),
+            accelerated.to_string(),
+        );
+    }
+}
+
+pub(super) fn attach_nopeak_cost(mut result: Value, info: Option<Value>) -> Value {
+    if let Some(Value::Object(info)) = info {
+        for (key, value) in info {
+            result[&key] = value;
+        }
+    }
+    result
+}
+
+pub fn accelerate(task_ids: &[String], confirm: bool) -> Value {
+    let valid = !task_ids.is_empty()
+        && task_ids
+            .iter()
+            .all(|id| id.parse::<i64>().is_ok_and(|id| id > 0))
+        && task_ids.iter().collect::<HashSet<_>>().len() == task_ids.len();
+    if !valid {
+        client::fail(
+            "client_error",
+            "Provide at least one unique positive task ID",
+            None,
+            None,
+            None,
+        );
+    }
+    if !nopeak_preference().can_accelerate {
+        nopeak_unavailable();
+    }
+    let body = json!({"task_ids": task_ids});
+    let quote = client::request_json(
+        "POST",
+        &url("tasks/nopeak/acceleration/quote"),
+        Some("nopeak_acceleration_quote"),
+        Some(&body),
+        None,
+    );
+    let total = nopeak_cost(&quote, "total_cost_credits");
+    if !confirm {
+        client::fail_with_fields("confirmation_required", "Confirm the total credit cost before accelerating these tasks", None,
+            Some("NopeakConfirmationRequired"), Some("nopeak_acceleration_confirmation"), Some(&quote), None, None,
+            Some("Show each task's eligibility and cost, and the total, to the user. After confirmation, repeat this command with --confirm. No acceleration was performed."));
+    }
+    eprintln!("本次批量闲时积分加速报价 {total} 积分");
+    // Eligibility and the current price are rechecked by the existing backend.
+    // Send IDs only; never trust/replay a client-provided debit amount.
+    client::request_json(
+        "POST",
+        &url("tasks/nopeak/acceleration/enable"),
+        Some("nopeak_acceleration"),
+        Some(&body),
+        None,
+    )
 }
 
 #[cfg(test)]
@@ -917,5 +1159,31 @@ mod tests {
     fn asynchronous_submission_is_returned_unchanged() {
         let data = json!({"task_id":"123","trace_id":"keep","extra":true});
         assert_eq!(finish_submission(data.clone(), false, 1800, None), data);
+    }
+    #[test]
+    fn quote_uses_final_settings_and_preserves_explicit_false() {
+        let params = nopeak_quote_params(
+            &json!({"type":"text2video","settings":{"schedule_mode":"nopeak","nopeak_accelerated":false,"sample_count":2,"model_version":"3.2"},"input":{"with_audio":false}}),
+        );
+        assert_eq!(params["settings.nopeak_accelerated"], "false");
+        assert_eq!(params["settings.sample_count"], "2");
+        assert_eq!(params["input.with_audio"], "false");
+        assert!(!params.contains_key("input"));
+    }
+    #[test]
+    fn explicit_choice_overrides_shared_memory() {
+        let mut p = NopeakPreference {
+            can_accelerate: true,
+            confirmation_required: true,
+            nopeak_accelerated: None,
+        };
+        assert!(resolve_nopeak_mode(&p, None));
+        p.nopeak_accelerated = Some(false);
+        assert!(!resolve_nopeak_mode(&p, None));
+        assert!(resolve_nopeak_mode(&p, Some(true)));
+        p.nopeak_accelerated = Some(true);
+        assert!(!resolve_nopeak_mode(&p, Some(false)));
+        p.can_accelerate = false;
+        assert!(!resolve_nopeak_mode(&p, None));
     }
 }

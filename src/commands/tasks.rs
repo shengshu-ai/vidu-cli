@@ -618,6 +618,7 @@ pub fn submit(
     movement_amplitude: &str,
     schedule_mode: Option<&str>,
     with_audio: Option<bool>,
+    nopeak_accelerated: Option<bool>,
 ) -> Value {
     validators::validate_output_audio(task_type, with_audio)
         .unwrap_or_else(|err| client::fail("client_error", &err, None, None, None));
@@ -764,7 +765,7 @@ pub fn submit(
         prompts.push(json!({"type": "video", "content": uri, "name": name}));
     }
 
-    let body = build_submit_body(
+    let mut body = build_submit_body(
         task_type,
         prompts,
         settings.duration,
@@ -784,6 +785,7 @@ pub fn submit(
         client::fail("client_error", &err, None, None, None);
     }
 
+    let nopeak_info = super::task_ops::prepare_nopeak(&mut body, nopeak_accelerated);
     let base = client::base_url();
     let data = client::request_json(
         "POST",
@@ -809,7 +811,7 @@ pub fn submit(
             None,
         );
     }
-    json!({"task_id": task_id})
+    super::task_ops::attach_nopeak_cost(json!({"task_id": task_id}), nopeak_info)
 }
 
 pub fn get_result(task_id: &str, output: Option<&str>, details: bool) -> Value {
@@ -1150,6 +1152,7 @@ pub fn submit_lip_sync(
     enhance: bool,
     codec: &str,
     schedule_mode: Option<&str>,
+    nopeak_accelerated: Option<bool>,
 ) -> Value {
     match (text, audio) {
         (Some(_), Some(_)) => client::fail(
@@ -1254,12 +1257,13 @@ pub fn submit_lip_sync(
         (prompts, settings)
     };
 
-    let body = json!({
+    let mut body = json!({
         "type": "lip_sync",
         "input": {"prompts": prompts, "enhance": enhance},
         "settings": settings,
     });
 
+    let nopeak_info = super::task_ops::prepare_nopeak(&mut body, nopeak_accelerated);
     let base = client::base_url();
     let data = client::request_json(
         "POST",
@@ -1285,7 +1289,7 @@ pub fn submit_lip_sync(
             None,
         );
     }
-    json!({"task_id": task_id})
+    super::task_ops::attach_nopeak_cost(json!({"task_id": task_id}), nopeak_info)
 }
 
 fn calculate_text_duration(text: &str) -> i64 {
@@ -1357,6 +1361,7 @@ pub fn submit_tts(
     language_boost: Option<&str>,
     subtitle_enable: bool,
     schedule_mode: Option<&str>,
+    nopeak_accelerated: Option<bool>,
 ) -> Value {
     // subtitle only supports single segment (--prompt or single --text)
     if subtitle_enable && texts.len() > 1 {
@@ -1512,7 +1517,7 @@ pub fn submit_tts(
         }
     }
 
-    let body = json!({
+    let mut body = json!({
         "type": "tts",
         "input": {
             "prompts": prompts,
@@ -1522,6 +1527,7 @@ pub fn submit_tts(
     });
 
     // 7. 发送请求
+    let nopeak_info = super::task_ops::prepare_nopeak(&mut body, nopeak_accelerated);
     let base = client::base_url();
     let data = client::request_json(
         "POST",
@@ -1550,7 +1556,7 @@ pub fn submit_tts(
         );
     }
 
-    json!({"task_id": task_id})
+    super::task_ops::attach_nopeak_cost(json!({"task_id": task_id}), nopeak_info)
 }
 
 pub fn list_tts_voices() {
@@ -2144,6 +2150,7 @@ pub fn query_credits(
     codec: &str,
     schedule_mode: Option<&str>,
     with_audio: Option<bool>,
+    nopeak_accelerated: Option<bool>,
 ) {
     validators::validate_output_audio(task_type, with_audio)
         .unwrap_or_else(|err| client::fail("client_error", &err, None, None, None));
@@ -2191,6 +2198,7 @@ pub fn query_credits(
         params.insert("settings.with_audio".to_string(), with_audio.to_string());
     }
 
+    super::task_ops::apply_nopeak_quote_mode(&mut params, nopeak_accelerated);
     let base = client::base_url();
     let data = client::request_json(
         "GET",
@@ -2209,6 +2217,7 @@ pub fn query_tts_credits(
     pitch: i32,
     volume: i32,
     schedule_mode: Option<&str>,
+    nopeak_accelerated: Option<bool>,
 ) {
     let schedule_mode = resolve_schedule_mode(schedule_mode, None);
 
@@ -2224,6 +2233,7 @@ pub fn query_tts_credits(
     );
     params.insert("text".to_string(), text.to_string());
 
+    super::task_ops::apply_nopeak_quote_mode(&mut params, nopeak_accelerated);
     let base = client::base_url();
     let data = client::request_json(
         "GET",
@@ -2242,6 +2252,7 @@ pub fn query_lip_sync_credits(
     volume: f64,
     codec: &str,
     schedule_mode: Option<&str>,
+    nopeak_accelerated: Option<bool>,
 ) {
     let schedule_mode = resolve_schedule_mode(schedule_mode, None);
 
@@ -2259,6 +2270,7 @@ pub fn query_lip_sync_credits(
         params.insert("settings.volume".to_string(), volume.to_string());
     }
 
+    super::task_ops::apply_nopeak_quote_mode(&mut params, nopeak_accelerated);
     let base = client::base_url();
     let data = client::request_json(
         "GET",

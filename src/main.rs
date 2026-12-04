@@ -258,6 +258,8 @@ enum TaskAction {
         schedule_mode: Option<String>,
         #[command(flatten)]
         submission: SubmissionOptions,
+        #[arg(long, action = clap::ArgAction::Set, value_name = "BOOL", help = "Off-peak mode choice: true uses credits to accelerate; false uses low speed. Omit to use the shared account preference; a new account must confirm first.")]
+        nopeak_accelerated: Option<bool>,
     },
     /// List task history
     List {
@@ -274,6 +276,16 @@ enum TaskAction {
     },
     /// Cancel a queued task
     Cancel { task_id: String },
+    /// Quote and, after confirmation, accelerate queued low-speed off-peak tasks
+    Accelerate {
+        #[arg(required = true, num_args = 1..)]
+        task_ids: Vec<String>,
+        #[arg(
+            long,
+            help = "Confirm the displayed batch credit cost and accelerate. Without this flag, quote only."
+        )]
+        confirm: bool,
+    },
     /// Delete task history
     Delete { task_id: String },
     /// Wait for completion and optionally download results
@@ -327,6 +339,8 @@ enum TaskAction {
         audio_output: OutputAudioOptions,
         #[command(flatten)]
         submission: SubmissionOptions,
+        #[arg(long, action = clap::ArgAction::Set, value_name = "BOOL", help = "Off-peak mode choice: true uses credits to accelerate; false uses low speed. Omit to use the shared account preference; a new account must confirm first.")]
+        nopeak_accelerated: Option<bool>,
     },
     /// Get task result
     Get {
@@ -380,6 +394,8 @@ enum TaskAction {
         schedule_mode: Option<String>,
         #[command(flatten)]
         submission: SubmissionOptions,
+        #[arg(long, action = clap::ArgAction::Set, value_name = "BOOL", help = "Off-peak choice: true accelerates with credits; false uses low speed. Omit to use the shared account preference.")]
+        nopeak_accelerated: Option<bool>,
     },
     /// List available voice IDs for lip-sync
     LipSyncVoices,
@@ -431,6 +447,8 @@ enum TaskAction {
         schedule_mode: Option<String>,
         #[command(flatten)]
         submission: SubmissionOptions,
+        #[arg(long, action = clap::ArgAction::Set, value_name = "BOOL", help = "Off-peak choice: true accelerates with credits; false uses low speed. Omit to use the shared account preference.")]
+        nopeak_accelerated: Option<bool>,
     },
     /// List available TTS voice IDs
     TtsVoices,
@@ -493,6 +511,8 @@ enum TaskAction {
             value_parser = PossibleValuesParser::new(validators::SCHEDULE_MODES),
             help = "Q4 defaults to normal, allows nopeak subject to server rules, and rejects claw_pass; SD rejects nopeak; Drama/Wan 3 support only normal credits. Other models auto-detect pass status if omitted.")]
         schedule_mode: Option<String>,
+        #[arg(long, action = clap::ArgAction::Set, value_name = "BOOL", help = "Off-peak mode choice: true uses credits to accelerate; false uses low speed. Omit to use the shared account preference; a new account must confirm first.")]
+        nopeak_accelerated: Option<bool>,
     },
     /// Query credit cost for a TTS task before submitting
     TtsCost {
@@ -514,6 +534,8 @@ enum TaskAction {
             value_parser = PossibleValuesParser::new(validators::SCHEDULE_MODES),
             help = "Schedule mode: nopeak (off-peak quota; server checks eligibility, remaining quota and task/model rules), claw_pass (pass quota), or normal (credits). If omitted, an active claw pass is auto-detected; otherwise normal is used.")]
         schedule_mode: Option<String>,
+        #[arg(long, action = clap::ArgAction::Set, value_name = "BOOL", help = "Quote off-peak acceleration (true) or low speed (false); omitted uses the shared account preference.")]
+        nopeak_accelerated: Option<bool>,
     },
     /// Query credit cost for a lip-sync task before submitting
     LipSyncCost {
@@ -541,6 +563,8 @@ enum TaskAction {
             value_parser = PossibleValuesParser::new(validators::SCHEDULE_MODES),
             help = "Schedule mode: nopeak (off-peak quota; server checks eligibility, remaining quota and task/model rules), claw_pass (pass quota), or normal (credits). If omitted, an active claw pass is auto-detected; otherwise normal is used.")]
         schedule_mode: Option<String>,
+        #[arg(long, action = clap::ArgAction::Set, value_name = "BOOL", help = "Quote off-peak acceleration (true) or low speed (false); omitted uses the shared account preference.")]
+        nopeak_accelerated: Option<bool>,
     },
 }
 
@@ -764,6 +788,7 @@ fn main() -> ExitCode {
                 materials,
                 audios,
                 audio_output,
+                nopeak_accelerated,
                 videos,
                 duration,
                 model_version,
@@ -794,6 +819,7 @@ fn main() -> ExitCode {
                     &movement_amplitude,
                     schedule_mode.as_deref(),
                     audio_output.with_audio,
+                    nopeak_accelerated,
                 );
                 submission.finish(data);
             }
@@ -822,6 +848,9 @@ fn main() -> ExitCode {
                 pagesz,
             )),
             TaskAction::Cancel { task_id } => client::ok(commands::task_ops::cancel(&task_id)),
+            TaskAction::Accelerate { task_ids, confirm } => {
+                client::ok(commands::task_ops::accelerate(&task_ids, confirm))
+            }
             TaskAction::Delete { task_id } => client::ok(commands::task_ops::delete(&task_id)),
             TaskAction::Wait {
                 task_id,
@@ -871,6 +900,7 @@ fn main() -> ExitCode {
                 duration,
                 resolution,
                 audio_output,
+                nopeak_accelerated,
                 submission,
             } => submission.finish(commands::task_ops::rerun(
                 &task_id,
@@ -880,6 +910,7 @@ fn main() -> ExitCode {
                 duration,
                 resolution.as_deref(),
                 audio_output.with_audio,
+                nopeak_accelerated,
             )),
             TaskAction::LipSync {
                 video,
@@ -891,6 +922,7 @@ fn main() -> ExitCode {
                 enhance,
                 codec,
                 schedule_mode,
+                nopeak_accelerated,
                 submission,
             } => {
                 let data = commands::tasks::submit_lip_sync(
@@ -903,6 +935,7 @@ fn main() -> ExitCode {
                     enhance,
                     &codec,
                     schedule_mode.as_deref(),
+                    nopeak_accelerated,
                 );
                 submission.finish(data);
             }
@@ -920,6 +953,7 @@ fn main() -> ExitCode {
                 language_boost,
                 subtitle_enable,
                 schedule_mode,
+                nopeak_accelerated,
                 submission,
             } => {
                 let data = commands::tasks::submit_tts(
@@ -933,6 +967,7 @@ fn main() -> ExitCode {
                     language_boost.as_deref(),
                     subtitle_enable,
                     schedule_mode.as_deref(),
+                    nopeak_accelerated,
                 );
                 submission.finish(data);
             }
@@ -954,6 +989,7 @@ fn main() -> ExitCode {
                 task_type,
                 model_version,
                 audio_output,
+                nopeak_accelerated,
                 duration,
                 resolution,
                 aspect_ratio,
@@ -973,6 +1009,7 @@ fn main() -> ExitCode {
                     &codec,
                     schedule_mode.as_deref(),
                     audio_output.with_audio,
+                    nopeak_accelerated,
                 );
             }
             TaskAction::TtsCost {
@@ -982,6 +1019,7 @@ fn main() -> ExitCode {
                 pitch,
                 volume,
                 schedule_mode,
+                nopeak_accelerated,
             } => {
                 commands::tasks::query_tts_credits(
                     &text,
@@ -990,6 +1028,7 @@ fn main() -> ExitCode {
                     pitch,
                     volume,
                     schedule_mode.as_deref(),
+                    nopeak_accelerated,
                 );
             }
             TaskAction::LipSyncCost {
@@ -999,6 +1038,7 @@ fn main() -> ExitCode {
                 volume,
                 codec,
                 schedule_mode,
+                nopeak_accelerated,
             } => {
                 commands::tasks::query_lip_sync_credits(
                     duration,
@@ -1007,6 +1047,7 @@ fn main() -> ExitCode {
                     volume,
                     &codec,
                     schedule_mode.as_deref(),
+                    nopeak_accelerated,
                 );
             }
         },
