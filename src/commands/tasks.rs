@@ -1585,7 +1585,6 @@ pub fn compose(
     width: Option<i32>,
     height: Option<i32>,
     schedule_mode: Option<&str>,
-    nopeak_accelerated: Option<bool>,
 ) -> Value {
     let schedule_mode = resolve_schedule_mode(schedule_mode, None);
     let mut timeline = parse_timeline(timeline_input);
@@ -1604,16 +1603,6 @@ pub fn compose(
     let mut body = json!({ "timeline": timeline, "schedule_mode": schedule_mode });
     if !output_media_config.is_empty() {
         body["output_media_config"] = Value::Object(output_media_config);
-    }
-
-    // Compose has its own request shape; use the shared task quote/confirmation flow.
-    // Its existing credit rule prices the task by type, independently of the timeline.
-    let mut quote_body = json!({"type":"clip_compose", "settings":{
-        "schedule_mode": schedule_mode, "sample_count": 1
-    }});
-    let nopeak_info = super::task_ops::prepare_nopeak(&mut quote_body, nopeak_accelerated);
-    if let Some(mode) = quote_body["settings"].get("nopeak_accelerated") {
-        body["nopeak_accelerated"] = mode.clone();
     }
 
     let base = client::base_url();
@@ -1644,7 +1633,7 @@ pub fn compose(
             None,
         );
     }
-    super::task_ops::attach_nopeak_cost(json!({"task_id": task_id}), nopeak_info)
+    json!({"task_id": task_id})
 }
 
 fn parse_timeline(input: &str) -> Value {

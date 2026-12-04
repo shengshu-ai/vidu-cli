@@ -470,8 +470,6 @@ enum TaskAction {
             value_parser = PossibleValuesParser::new(validators::SCHEDULE_MODES),
             help = "Schedule mode: nopeak (off-peak quota; server checks eligibility, remaining quota and task/model rules), claw_pass (pass quota), or normal (credits). If omitted, an active claw pass is auto-detected; otherwise normal is used.")]
         schedule_mode: Option<String>,
-        #[arg(long, action = clap::ArgAction::Set, value_name = "BOOL", help = "Off-peak choice: true accelerates; false uses low speed. Omit to use the shared account preference.")]
-        nopeak_accelerated: Option<bool>,
         #[command(flatten)]
         submission: SubmissionOptions,
     },
@@ -981,16 +979,10 @@ fn main() -> ExitCode {
                 width,
                 height,
                 schedule_mode,
-                nopeak_accelerated,
                 submission,
             } => {
-                let data = commands::tasks::compose(
-                    &timeline,
-                    width,
-                    height,
-                    schedule_mode.as_deref(),
-                    nopeak_accelerated,
-                );
+                let data =
+                    commands::tasks::compose(&timeline, width, height, schedule_mode.as_deref());
                 submission.finish(data);
             }
             TaskAction::Cost {

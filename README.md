@@ -499,7 +499,7 @@ For `--schedule-mode nopeak`, the CLI reads the authenticated account's shared p
 
 An accelerated choice becomes the account default across machines and agents. Subsequent accelerated calls still display the current credit cost. Low-speed confirmation is limited to three successful submissions per account in total, including the initial choice; switching to acceleration does not reset the count. After three choices, unspecified calls use the saved mode with a low-speed reminder when applicable. Choices and counts are saved only after task creation succeeds; failed creation does not change them. An explicit choice overrides the saved default. `task rerun` uses the current account choice rather than copying an old task's acceleration setting. `task cost`, `task tts-cost`, and `task lip-sync-cost` are read-only; quoting never saves a choice or increases its count.
 
-`task compose --schedule-mode nopeak` uses the same confirmation and account preference flow and accepts `--nopeak-accelerated=true/false`. Its current backend credit rule is zero; even a zero-credit quote requires the initial mode confirmation. Compose continues to use the existing off-peak queue and its existing cancellation rules.
+`task compose` keeps its existing scheduling and cancellation behavior. Video composition does not support off-peak credit acceleration and does not use CLI mode confirmation, shared preferences, or upgrade gating.
 
 ```sh
 # Request a quote and, if needed, user confirmation before creating anything.
@@ -522,6 +522,6 @@ vidu-cli task accelerate 1001 1002 --confirm
 
 Batch acceleration preserves per-task results. Only tasks eligible under the existing backend queue rules can accelerate. At least one successful acceleration also saves the account's accelerated default; an entirely failed batch does not change it. The execution request contains task IDs only; the backend checks eligibility and the current price again.
 
-The server applies the account rollout to CLI requests. Outside the rollout, only low-speed off-peak is available; explicit acceleration, acceleration quotes, and batch acceleration are rejected. Inside the rollout, an old CLI generation request missing `settings.nopeak_accelerated` (top-level `nopeak_accelerated` for Compose) receives `CliUpgradeRequired`. Ask the user to confirm updating through their original installation channel, update, then retry. App, Web, cloud MCP, normal generation, and pass mode keep their existing behavior.
+The server applies the account rollout to CLI requests. Outside the rollout, only low-speed off-peak is available; explicit acceleration, acceleration quotes, and batch acceleration are rejected. Inside the rollout, an old CLI generation request missing `settings.nopeak_accelerated` receives `CliUpgradeRequired`. Ask the user to confirm updating through their original installation channel, update, then retry. App, Web, cloud MCP, normal generation, and pass mode keep their existing behavior.
 
 Insufficient credits never cause an automatic downgrade or resubmission. Ask the user to add credits or explicitly choose low speed. Write requests are not automatically retried. The existing backend controls the accelerated price, rounding, off-peak quota, queue priority, waiting configuration, cancellation and failure refunds; the CLI does not calculate or submit a debit amount.

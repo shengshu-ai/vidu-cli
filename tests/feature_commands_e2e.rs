@@ -4267,113 +4267,27 @@ fn cli_nopeak_preference(enabled: bool, required: bool, remembered: Option<bool>
 
 const CLI_COMPOSE_TIMELINE: &str = r#"{"video_tracks":[{"video_track_clips":[{"type":"Video","media_id":"ssupload:?id=demo","out":5,"timeline_in":0,"timeline_out":5}]}]}"#;
 
-fn cli_compose_quote(credits: i64) -> Step {
-    get(
-        "/vidu/v1/tasks/credits",
-        json!({"cost_credits":credits,"current_credits":100}),
-    )
-    .query(&[
-        ("type", "clip_compose"),
-        ("settings.schedule_mode", "nopeak"),
-        ("settings.sample_count", "1"),
-        ("settings.nopeak_accelerated", "true"),
-    ])
-}
-
-fn cli_compose_submit(schedule: &'static str, accelerated: Option<bool>) -> Step {
+fn cli_compose_submit(schedule: &'static str) -> Step {
     Step::json(
         "POST",
         "/vidu/v1/clip/compose",
         json!({"job":{"task_id":"1001"}}),
     )
     .check(move |request| {
-        let mut expected = json!({
-            "timeline": serde_json::from_str::<Value>(CLI_COMPOSE_TIMELINE).unwrap(),
-            "schedule_mode": schedule,
-        });
-        if let Some(mode) = accelerated {
-            expected["nopeak_accelerated"] = json!(mode);
-        }
-        assert_eq!(request.json(), expected);
+        assert_eq!(
+            request.json(),
+            json!({
+                "timeline": serde_json::from_str::<Value>(CLI_COMPOSE_TIMELINE).unwrap(),
+                "schedule_mode": schedule,
+            })
+        );
     })
 }
 
 #[test]
-fn cli_compose_nopeak_requires_confirmation_even_at_zero_cost() {
-    for remembered in [None, Some(false)] {
-        let server = Mock::new(|_| {
-            vec![
-                cli_nopeak_preference(true, true, remembered),
-                cli_compose_quote(0),
-            ]
-        });
-        let data = envelope(
-            &server.run(&[
-                "task",
-                "compose",
-                "--timeline",
-                CLI_COMPOSE_TIMELINE,
-                "--schedule-mode",
-                "nopeak",
-            ]),
-            false,
-        );
-        assert_eq!(data["error"]["code"], "NopeakConfirmationRequired");
-        assert_eq!(data["error"]["fields"]["cost_credits"], 0);
-        server.finish();
-    }
-}
-
-#[test]
-fn cli_compose_nopeak_uses_shared_preference_and_top_level_choice() {
-    for (enabled, required, remembered, explicit, expected) in [
-        (true, true, None, Some(true), Some(true)),
-        (true, false, Some(true), None, Some(true)),
-        (true, true, None, Some(false), Some(false)),
-        (true, false, Some(false), None, Some(false)),
-        (false, false, None, None, Some(false)),
-        (false, false, None, Some(false), Some(false)),
-        (false, false, None, Some(true), None),
-    ] {
-        let server = Mock::new(|_| {
-            let mut steps = vec![cli_nopeak_preference(enabled, required, remembered)];
-            if let Some(mode) = expected {
-                if mode {
-                    // Trust the backend quote; do not hardcode the current zero-price rule.
-                    steps.push(cli_compose_quote(7));
-                }
-                steps.push(cli_compose_submit("nopeak", Some(mode)));
-            }
-            steps
-        });
-        let mut args = vec![
-            "task",
-            "compose",
-            "--timeline",
-            CLI_COMPOSE_TIMELINE,
-            "--schedule-mode",
-            "nopeak",
-        ];
-        match explicit {
-            Some(true) => args.push("--nopeak-accelerated=true"),
-            Some(false) => args.push("--nopeak-accelerated=false"),
-            None => {}
-        }
-        let data = envelope(&server.run(&args), expected.is_some());
-        if let Some(mode) = expected {
-            assert_eq!(data["task_id"], "1001");
-            assert_eq!(data["cost_credits"], if mode { 7 } else { 0 });
-        } else {
-            assert_eq!(data["error"]["code"], "CliNopeakAccelerationUnavailable");
-        }
-        server.finish();
-    }
-}
-
-#[test]
-fn cli_compose_other_modes_preserve_request_without_preference_calls() {
-    for mode in ["normal", "claw_pass"] {
-        let server = Mock::new(|_| vec![cli_compose_submit(mode, None)]);
+fn cli_compose_preserves_all_modes_without_acceleration_or_preference_calls() {
+    for mode in ["normal", "nopeak", "claw_pass"] {
+        let server = Mock::new(|_| vec![cli_compose_submit(mode)]);
         let data = envelope(
             &server.run(&[
                 "task",
@@ -4382,7 +4296,6 @@ fn cli_compose_other_modes_preserve_request_without_preference_calls() {
                 CLI_COMPOSE_TIMELINE,
                 "--schedule-mode",
                 mode,
-                "--nopeak-accelerated=true",
             ]),
             true,
         );
