@@ -80,15 +80,15 @@ vidu-cli task submit --type <TYPE> --prompt <PROMPT> \
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--duration` | Drama/Wan 3: 5; legacy video models: required | Video duration in seconds. Drama accepts 4-30; Wan 3 accepts 2-30 without video or 2-30 with video (input + output ≤30). Image tasks ignore it |
-| `--resolution` | Drama/Wan 3: 720p; legacy submit models: required | Supported output size. Cost queries keep the legacy 1080p default |
-| `--aspect-ratio` | Drama/Wan: 16:9; otherwise backend default | Images accept positive `w:h` or `auto`; model `3.1` is limited to 1:10–10:1. Image 2.5 includes `3:2`, `2:3`, `21:9`, `9:21`. Ordinary Vidu video forwards positive `w:h`; SD2.0/Wan include `21:9` / `adaptive`; SD2.5 retains the five standard ratios |
-| `--schedule-mode` | auto | `nopeak` uses off-peak quota subject to server eligibility, remaining quota, and task/model rules; `claw_pass` uses pass quota; `normal` uses credits. Q4 defaults to `normal`, rejects `claw_pass`, and accepts `nopeak` subject to server rules. SD rejects `nopeak`; Drama/Wan 3 support only `normal` credits. Other models auto-detect an active claw pass, otherwise use `normal` |
+| `--duration` | Drama, Wan 3, HappyWan: 5; legacy video models: required | Video duration in seconds. Drama accepts 4-30; Wan 3 accepts 2-30 with input video + output ≤30; HappyWan accepts 2-45. Image tasks ignore it |
+| `--resolution` | Drama, Wan 3, HappyWan: 720p; legacy submit models: required | Supported output size. Cost queries keep the legacy 1080p default |
+| `--aspect-ratio` | Drama, Wan 3, HappyWan: 16:9; otherwise backend default | Images accept positive `w:h` or `auto`; model `3.1` is limited to 1:10–10:1. Image 2.5 includes `3:2`, `2:3`, `21:9`, `9:21`. Ordinary Vidu video forwards positive `w:h`; SD2.0, Wan 3, and HappyWan include `21:9` / `adaptive`; SD2.5 retains the five standard ratios |
+| `--schedule-mode` | auto | `nopeak` uses off-peak quota subject to server eligibility, remaining quota, and task/model rules; `claw_pass` uses pass quota; `normal` uses credits. Q4 defaults to `normal`, rejects `claw_pass`, and accepts `nopeak` subject to server rules. SD rejects `nopeak`; Drama, Wan 3, and HappyWan support only `normal` credits. Other models auto-detect an active claw pass, otherwise use `normal` |
 | `--nopeak-accelerated` | account preference | With `nopeak`, `true` uses credits to accelerate and `false` uses low speed. An account without a saved choice must confirm first. Ignored for other schedule modes. |
 | `--with-audio` | unchanged | Generate audio in video output on supported models. `--with-audio` enables; `--with-audio=false` disables. Available on `submit`, `cost` and `rerun`; separate from reference input `--audio` |
-| `--audio` | - | Reference audio for `character2video` with SD (`3.2_a`), Q4, Drama, or Wan 3. SD/Q4: at most 3 files, WAV/MP3; SD ≤15 MiB and Q4 ≤20 MiB each. Drama: at most 10 files, local WAV/MP3 ≤15 MiB, rounded duration 4–30s each and ≤30s total. Q4: rounded duration 1–16s each. SD: rounded duration 2–15s each and ≤15s total. Wan 3: at most 5 files, ≤15 MiB each and ≤15s total, with no specified per-file minimum duration |
+| `--audio` | - | Reference audio for `character2video` with SD (`3.2_a`), Q4, Drama, Wan 3, or HappyWan. SD/Q4: at most 3 files, WAV/MP3; SD ≤15 MiB and Q4 ≤20 MiB each. Drama: at most 10 files, local WAV/MP3 ≤15 MiB, rounded duration 4–30s each and ≤30s total. Q4: rounded duration 1–16s each. SD: rounded duration 2–15s each and ≤15s total. Wan 3: at most 5 files, ≤15 MiB each and ≤15s total, with no specified per-file minimum duration. HappyWan: at most 10 files, WAV/MP3 ≤15 MiB each, 2–45s each and ≤45s total |
 | `--transition` | - | For `img2video` / `headtailimg2video`: `3.0` uses `creative` / `stable` (`img2video` defaults to `stable`, head/tail omission stays omitted), `3.1` / `3.2` select variants with `pro` / `speed`; `img2video` on 3.0/3.1/3.2 requires a transition, while first/last-frame mode allows omission; `character2video 3.2` requires a transition (`pro` / `speed` / `pro_ad` select its variants) (marketing mode: 3–16s); `text2video 3.2` uses `pro` / `speed` for variant selection; other known protocol values are also forwarded. Known values are forwarded unchanged for backend trials, entitlement and pricing; Q4 clears it later and Drama/Wan do not use it for generation |
-| `--sample-count` | 1 | Positive int32; Drama/Wan allow 1–4. Other entitlement and dynamic limits are checked by the backend |
+| `--sample-count` | 1 | Positive int32; Drama, Wan 3, and HappyWan allow 1–4. Other entitlement and dynamic limits are checked by the backend |
 | `--codec` | h265 | `h264`, `h265`, `h264_pro`, `h265_pro`; the server checks membership for pro codecs |
 | `--movement-amplitude` | auto | Video motion intensity |
 
@@ -98,11 +98,12 @@ Text prompts must be nonempty. The server applies the following generation limit
 |--------------|------------------------------------|
 | Q4 (`3.4`) `img2video` and `character2video` | 20000 |
 | Wan 3 (`viduq2-drama-std`), all four video task types | 20000 |
+| HappyWan (`happywan`), `character2video` | 15000 |
 | Other supported generation combinations, including SD, Q3.1 Drama, and image tasks | 5000 |
 
 UTF-8 prompt files read through `--prompt-path` / `--prompt-file` must also fit the local 1 MiB file-reading limit. Ordinary tasks allow up to 20 prompt objects, counting text, images, materials, and other prompts; Drama/Wan use their separate media-count rules. TTS has the separate segment and combined limits documented below.
 
-Output codec selection does not depend on local `ffprobe` availability: submit/cost/rerun preserve the same requested codec. All images are prepared and validated before any upload. The general upload limit is 512 B–10 MiB for the final bytes; larger source images can be compressed to that limit, and model format/geometry checks apply to the prepared result. Material IDs and versions must be positive int64 values; an empty name remains valid.
+Output codec selection does not depend on local `ffprobe` availability: submit/cost/rerun preserve the same requested codec. All images are prepared and validated before any upload. The general upload limit is 512 B–10 MiB for the final bytes; larger source images can be compressed to that limit, and model format/geometry checks apply to the prepared result. Material IDs and versions are positive int64 values. HappyWan also accepts material version 0. An empty name remains valid.
 
 `--with-audio` controls generated output audio; `--audio` supplies a reference file and does not enable output audio by itself. Use the same audio choice for `task cost` and `task submit`. Omit the switch to keep current behavior; `task rerun` preserves the historical choice unless overridden. `task rerun --with-audio=false` also disables historical lip-sync settings. Audio support and quotes are determined by the model and backend.
 
@@ -121,8 +122,10 @@ The table lists combinations supported by the current CLI. Limits were checked a
 | `character2video` (Q4) | 3.4 | 1-16s | 540p, 720p, 1080p, 2k, 4k | Positive w:h | Membership required above 10s and for 2k/4k |
 | `character2video` (Q3.1 Drama) | `viduq3.1-drama-std` | 4-30s (default 5) | 480p, 720p (default), 1080p | 16:9 (default), 9:16, 1:1, 4:3, 3:4 | Seedance 2.5 |
 | `text2video`, `img2video`, `headtailimg2video`, `character2video` (Wan 3) | `viduq2-drama-std` | 2-30s without video; 2-30s with video and input + output ≤30 (default 5) | 480p, 720p (default), 1080p | 16:9 (default), 9:16, 1:1, 4:3, 3:4, 21:9, adaptive | Wan 3 |
+| `character2video` (HappyWan) | `happywan` | 2-45s (default 5) | 480p, 720p (default), 1080p | 16:9 (default), 9:16, 1:1, 4:3, 3:4, 21:9, adaptive | HappyWan |
 | `text2image` | 3.1, 3.2_fast_m, 3.2_pro_m, 3.2_image_2, 3.2_image_2_5_fast, 3.2_image_2_5_pro | 0 (image) | 1080p, 2k, 4k | Positive w:h/auto; 3.1 limited to 1:10–10:1 | 3.2_pro_m, 3.2_image_2, Image 2.5 Fast / Pro |
 | `reference2image` | 3.1, 3.2_fast_m, 3.2_pro_m, 3.2_image_2, 3.2_image_2_5_fast, 3.2_image_2_5_pro | 0 (image) | 1080p, 2k, 4k | Positive w:h/auto; 3.1 limited to 1:10–10:1 | 3.2_pro_m, 3.2_image_2, Image 2.5 Fast / Pro |
+| `text2image`, `reference2image` (Image 2.6) | `3.2_image_2_6_fast`, `3.2_image_2_6_pro` | 0 (image) | 1080p (default), 2k, 4k; GIF uses 1080p settings | Positive w:h/auto; GIF uses 1:1 | Image 2.6 Fast / Pro |
 
 **Member features**: Seedance 2.0 (`3.2_a`), Seedance 2.5 (`viduq3.1-drama-std`, also labeled Q3.1 Drama below), Wan 3 (`viduq2-drama-std`), `3.2_pro_m`, `3.2_image_2`, and Image 2.5 (`3.2_image_2_5_fast` / `3.2_image_2_5_pro`) require active membership entitlements, subject to any applicable server-approved trial. These requirements also apply when `task rerun` creates a new task with these models. Credit billing does not establish model access eligibility. A “—” in the table means no membership requirement is documented here.
 
@@ -173,6 +176,42 @@ vidu-cli task submit --type character2video --prompt "use the character and soun
 
 # Quote uses identical model defaults; no generation or upload
 vidu-cli task cost --type text2video --model-version viduq2-drama-std
+```
+
+**HappyWan reference-to-video**
+
+HappyWan requires active membership and uses `normal` credits with 1–4 samples. It generates audio by default as part of the model output. Supply one text prompt and at least one image, video, or audio reference. The model accepts up to 50 images, 10 videos and 10 audios, with 71 prompt items including text and material references. The server checks existing uploads and expands image materials.
+
+- Images support JPEG, PNG, BMP, WebP, TIFF and GIF, up to 30 MiB before the CLI's upload compression, with sides 240–8000 px.
+- Videos support MP4/MOV up to 200 MiB, with sides 240–4096 px. Images and videos both require an aspect ratio within 1:8–8:1.
+- Audio supports WAV/MP3 up to 15 MiB. Each video or audio clip can be 2–45 seconds, with separate 45-second totals for video and audio. Output has its own 2–45-second limit.
+
+HappyWan quotes use the server's current price. When the task includes reference video, pass its total duration in milliseconds with `--reference-video-duration-ms`. Omit the flag for image/audio-only references.
+
+```bash
+# Quote 10 seconds of output with a 5-second reference video
+vidu-cli task cost --type character2video --model-version happywan \
+  --duration 10 --reference-video-duration-ms 5000
+
+vidu-cli task submit --type character2video --model-version happywan \
+  --prompt "Continue the shot in Video 1 with the character in Image 1" \
+  --image ./character.jpg --video ./reference.mp4 --duration 10 --wait
+```
+
+**Image 2.6 output**
+
+Both Image 2.6 variants support `--output-format png|svg|gif` on `task submit`, `task cost`, and `task rerun`. PNG is the default. SVG supports one sample per task. For GIF, `--gif-preset` accepts `640x640_16` (16 frames) or `896x896_9` (9 frames, the default). The server uses square GIF settings regardless of the requested resolution or aspect ratio. Rerun keeps the source format and preset unless overridden.
+
+Image 2.6 requires membership or an eligible trial as determined by the server. It supports normal credits and server-approved Claw Pass usage. Off-peak mode is unavailable.
+Add `--use-trial` to `task submit` or `task rerun` to request applicable trial quota. Image 2.6 trials use 1080p settings, one sample, and normal scheduling. `task cost` reports the paid quote.
+
+```bash
+vidu-cli task cost --type text2image --model-version 3.2_image_2_6_fast \
+  --output-format gif --gif-preset 640x640_16
+
+vidu-cli task submit --type reference2image --model-version 3.2_image_2_6_pro \
+  --image ./sketch.png --prompt "Make this a clean vector illustration" \
+  --output-format svg --wait --output ./artwork.svg
 ```
 
 **Examples:**

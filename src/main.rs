@@ -7,7 +7,7 @@ use clap::builder::PossibleValuesParser;
 use clap::{Args, Parser, Subcommand};
 use std::process::ExitCode;
 
-const SAMPLE_COUNT_HELP: &str = "Positive sample count. Drama/Wan support 1-4; other models use the protocol's positive int32 range with entitlement and any dynamic limits checked by the server.";
+const SAMPLE_COUNT_HELP: &str = "Positive sample count. Drama, Wan 3, and HappyWan support 1-4; other models use the protocol's positive int32 range with entitlement and any dynamic limits checked by the server.";
 
 // Share membership wording across submit, cost, and rerun so model help stays consistent.
 const MODEL_VERSION_HELP: &str = concat!(
@@ -15,9 +15,10 @@ const MODEL_VERSION_HELP: &str = concat!(
     "Membership duration limits for video tasks: 3.1 / 3.1_pro require membership above 5s (max 8s); ",
     "3.2 (Q3) / 3.4 (Q4) require membership above 10s (max 16s). ",
     "Member features requiring active membership entitlements: 3.2_a (Seedance 2.0), ",
-    "viduq3.1-drama-std (Seedance 2.5), viduq2-drama-std (Wan 3), ",
-    "3.2_image_2_5_fast / 3.2_image_2_5_pro (Image 2.5). ",
-    "Image 2.5 Fast/Pro free trials are available only with remaining trial quota; ",
+    "viduq3.1-drama-std (Seedance 2.5), viduq2-drama-std (Wan 3), happywan (HappyWan), ",
+    "3.2_image_2_5_fast / 3.2_image_2_5_pro (Image 2.5), ",
+    "3.2_image_2_6_fast / 3.2_image_2_6_pro (Image 2.6). ",
+    "Image 2.5/2.6 Fast/Pro free trials are available only with remaining trial quota; ",
     "active membership entitlements are required after trials are exhausted. ",
     "Trial eligibility and remaining quota are determined by the server. ",
     "Membership eligibility is validated by the server.",
@@ -184,6 +185,8 @@ enum TaskAction {
     ///     Free trials only with remaining trial quota; membership required after trials are exhausted
     ///     Fast/Pro and text2image/reference2image trial quotas are tracked separately
     ///     Trial eligibility and remaining quota are determined by the server
+    ///   Image 2.6: 3.2_image_2_6_fast, 3.2_image_2_6_pro
+    ///     text2image/reference2image, PNG/SVG/GIF, default resolution 1080p
     ///
     /// WAN 3: viduq2-drama-std (member feature; requires active membership entitlements)
     ///   Types: text2video, img2video, headtailimg2video, character2video
@@ -191,6 +194,11 @@ enum TaskAction {
     ///   Aspect Ratio: 16:9 (default), 9:16, 1:1, 4:3, 3:4, 21:9, adaptive
     ///   Credits only; transition is forwarded for backend policy. References: max 10 images, 5 videos, 5 audios, 20 total
     ///   Each video: 1-15s; audio has no specified minimum duration; total 15s per kind; input video + output ≤30s
+    ///
+    /// HAPPYWAN: happywan (member feature, character2video only)
+    ///   Output: 2-45s (default 5), 480p/720p/1080p (default 720p), same ratios as Wan 3 (default 16:9)
+    ///   Normal credits only; 1-4 samples; generated audio is always enabled by the model
+    ///   References: max 50 images, 10 videos, 10 audios. Video and audio: 2-45s each, ≤45s total per kind
     Submit {
         #[arg(long = "type", value_name = "TYPE",
             value_parser = validators::parse_task_type,
@@ -215,17 +223,21 @@ enum TaskAction {
         #[arg(
             long = "audio",
             action = clap::ArgAction::Append,
-            help = "Reference audio for character2video + 3.2_a, Q4, Drama, or Wan 3. Local audio or ssupload URI. SD2.0 WAV/MP3: max 3, ≤15 MiB each, each 2-15s and total ≤15s. Q4 WAV/MP3: max 3, ≤20 MiB, each 1-16s. Drama WAV/MP3: max 10, local size ≤15 MiB, each 4-30s and total ≤30s after server-style rounding. Wan 3 WAV/MP3: max 5, local size ≤15 MiB, total ≤15s; no specified minimum duration."
+            help = "Reference audio for character2video. Use local WAV/MP3 files or ssupload URIs. SD2.0: max 3, ≤15 MiB each, 2-15s each, ≤15s total. Q4: max 3, ≤20 MiB each, 1-16s each. Drama: max 10, ≤15 MiB each, 4-30s each, ≤30s total after rounding. Wan 3: max 5, ≤15 MiB each, ≤15s total. HappyWan: max 10, ≤15 MiB each, 2-45s each, ≤45s total."
         )]
         audios: Vec<String>,
         #[command(flatten)]
         audio_output: OutputAudioOptions,
-        #[arg(long = "video", action = clap::ArgAction::Append, help = "Reference video (local path or ssupload URI), repeatable for character2video. SD2.0: max 3, each 2-15s and total ≤15s, 407696-8847360 pixels; SD2.5: max 10; 3.1_pro references are selected by the server slot budget. SD videos: MP4/MOV, ≤200 MiB. Local video uses built-in MP4 parsing with ffprobe fallback. SD2.5: rounded duration 4-30s each, total ≤30s; no additional local FPS/geometry checks. Wan 3: max 5, each 1-15s, total ≤15s, ≤100 MiB; input video + output ≤30s.")]
+        #[command(flatten)]
+        image_output: commands::tasks::ImageOutputOptions,
+        #[arg(long, help = "Use eligible Image 2.6 trial quota. Requires 1080p, one sample, and normal scheduling.")]
+        use_trial: bool,
+        #[arg(long = "video", action = clap::ArgAction::Append, help = "Reference video (local path or ssupload URI), repeatable for character2video. SD2.0: max 3, each 2-15s and total ≤15s, 407696-8847360 pixels; SD2.5: max 10; 3.1_pro references are selected by the server slot budget. SD videos: MP4/MOV, ≤200 MiB. Local video uses built-in MP4 parsing with ffprobe fallback. SD2.5: rounded duration 4-30s each, total ≤30s; no additional local FPS/geometry checks. Wan 3: max 5, each 1-15s, total ≤15s, ≤100 MiB; input video + output ≤30s. HappyWan: max 10 MP4/MOV clips, 2-45s each, ≤45s total, ≤200 MiB each.")]
         videos: Vec<String>,
         #[arg(
             long,
             allow_negative_numbers = true,
-            help = "Video duration: 3.0(5), 3.1(2-8), 3.1_pro(-1/2-8), 3.2(1-16; pro_ad 3-16), 3.2_a(-1/4-15), Q4 img2video(3-16)/character2video(1-16), Drama(4-30, default 5), Wan 3(2-30 without video; 2-30 with video, input + output ≤30, default 5). Ignored for images. Video membership limits: 3.1/3.1_pro above 5s; Q3/Q4 above 10s."
+            help = "Video duration: 3.0(5), 3.1(2-8), 3.1_pro(-1/2-8), 3.2(1-16; pro_ad 3-16), 3.2_a(-1/4-15), Q4 img2video(3-16)/character2video(1-16), Drama(4-30, default 5), Wan 3(2-30, input + output ≤30, default 5), HappyWan(2-45, default 5). Ignored for images. Video membership limits: 3.1/3.1_pro above 5s; Q3/Q4 above 10s."
         )]
         duration: Option<i64>,
         #[arg(long,
@@ -243,7 +255,7 @@ enum TaskAction {
         transition: Option<String>,
         #[arg(long,
             value_parser = PossibleValuesParser::new(validators::RESOLUTIONS),
-            help = "Resolution: required for legacy submit models; Drama/Wan 3 default to 720p (480p/720p/1080p), Q4 supports 540p/720p/1080p/2k/4k")]
+            help = "Resolution: required for legacy submit models; Drama, Wan 3, and HappyWan default to 720p (480p/720p/1080p); Q4 supports 540p/720p/1080p/2k/4k")]
         resolution: Option<String>,
         #[arg(long, default_value = "1", value_parser = clap::value_parser!(i64).range(1..), help = SAMPLE_COUNT_HELP)]
         sample_count: i64,
@@ -254,7 +266,7 @@ enum TaskAction {
         movement_amplitude: String,
         #[arg(long,
             value_parser = PossibleValuesParser::new(validators::SCHEDULE_MODES),
-            help = "Q4 defaults to normal, allows nopeak subject to server rules, and rejects claw_pass; SD rejects nopeak; Drama/Wan 3 support only normal credits. Other models auto-detect pass status if omitted.")]
+            help = "Q4 defaults to normal, allows nopeak subject to server rules, and rejects claw_pass; SD rejects nopeak; Drama, Wan 3, and HappyWan support only normal credits. Other models auto-detect pass status if omitted.")]
         schedule_mode: Option<String>,
         #[command(flatten)]
         submission: SubmissionOptions,
@@ -337,6 +349,10 @@ enum TaskAction {
         resolution: Option<String>,
         #[command(flatten)]
         audio_output: OutputAudioOptions,
+        #[command(flatten)]
+        image_output: commands::tasks::ImageOutputOptions,
+        #[arg(long, help = "Use eligible Image 2.6 trial quota for the new task.")]
+        use_trial: bool,
         #[command(flatten)]
         submission: SubmissionOptions,
         #[arg(long, action = clap::ArgAction::Set, value_name = "BOOL", help = "Off-peak mode choice: true uses credits to accelerate; false uses low speed. Omit to use the shared account preference; a new account must confirm first.")]
@@ -486,15 +502,23 @@ enum TaskAction {
         model_version: String,
         #[command(flatten)]
         audio_output: OutputAudioOptions,
+        #[command(flatten)]
+        image_output: commands::tasks::ImageOutputOptions,
         #[arg(
             long,
             allow_negative_numbers = true,
-            help = "Duration in seconds. Required for legacy video models; Drama defaults to 5 (range 4-30); Wan 3 defaults to 5 (2-30 without video; 2-30 with video, input + output ≤30). Ignored for image tasks. Video membership limits: 3.1/3.1_pro above 5s; Q3/Q4 above 10s."
+            help = "Duration in seconds. Required for legacy video models; Drama defaults to 5 (4-30), Wan 3 defaults to 5 (2-30, input + output ≤30), and HappyWan defaults to 5 (2-45). Ignored for image tasks. Video membership limits: 3.1/3.1_pro above 5s; Q3/Q4 above 10s."
         )]
         duration: Option<i64>,
+        #[arg(
+            long,
+            value_parser = clap::value_parser!(i64).range(validators::HAPPYWAN_MIN_DURATION * 1000..=validators::HAPPYWAN_MAX_DURATION * 1000),
+            help = "Total reference video duration in milliseconds for a HappyWan quote. Omit for image/audio-only references."
+        )]
+        reference_video_duration_ms: Option<i64>,
         #[arg(long,
             value_parser = PossibleValuesParser::new(validators::RESOLUTIONS),
-            help = "Resolution. Defaults to 1080p for legacy models and 720p for Drama/Wan 3.")]
+            help = "Resolution. Defaults to 1080p for legacy models and 720p for Drama, Wan 3, and HappyWan.")]
         resolution: Option<String>,
         #[arg(long,
             value_parser = validators::parse_aspect_ratio)]
@@ -509,7 +533,7 @@ enum TaskAction {
         codec: String,
         #[arg(long,
             value_parser = PossibleValuesParser::new(validators::SCHEDULE_MODES),
-            help = "Q4 defaults to normal, allows nopeak subject to server rules, and rejects claw_pass; SD rejects nopeak; Drama/Wan 3 support only normal credits. Other models auto-detect pass status if omitted.")]
+            help = "Q4 defaults to normal, allows nopeak subject to server rules, and rejects claw_pass; SD rejects nopeak; Drama, Wan 3, and HappyWan support only normal credits. Other models auto-detect pass status if omitted.")]
         schedule_mode: Option<String>,
         #[arg(long, action = clap::ArgAction::Set, value_name = "BOOL", help = "Off-peak mode choice: true uses credits to accelerate; false uses low speed. Omit to use the shared account preference; a new account must confirm first.")]
         nopeak_accelerated: Option<bool>,
@@ -788,6 +812,8 @@ fn main() -> ExitCode {
                 materials,
                 audios,
                 audio_output,
+                image_output,
+                use_trial,
                 nopeak_accelerated,
                 videos,
                 duration,
@@ -820,6 +846,7 @@ fn main() -> ExitCode {
                     schedule_mode.as_deref(),
                     audio_output.with_audio,
                     nopeak_accelerated,
+                    &image_output.with_trial(use_trial),
                 );
                 submission.finish(data);
             }
@@ -900,6 +927,8 @@ fn main() -> ExitCode {
                 duration,
                 resolution,
                 audio_output,
+                image_output,
+                use_trial,
                 nopeak_accelerated,
                 submission,
             } => submission.finish(commands::task_ops::rerun(
@@ -911,6 +940,7 @@ fn main() -> ExitCode {
                 resolution.as_deref(),
                 audio_output.with_audio,
                 nopeak_accelerated,
+                &image_output.with_trial(use_trial),
             )),
             TaskAction::LipSync {
                 video,
@@ -989,8 +1019,10 @@ fn main() -> ExitCode {
                 task_type,
                 model_version,
                 audio_output,
+                image_output,
                 nopeak_accelerated,
                 duration,
+                reference_video_duration_ms,
                 resolution,
                 aspect_ratio,
                 transition,
@@ -1010,6 +1042,8 @@ fn main() -> ExitCode {
                     schedule_mode.as_deref(),
                     audio_output.with_audio,
                     nopeak_accelerated,
+                    reference_video_duration_ms,
+                    &image_output,
                 );
             }
             TaskAction::TtsCost {

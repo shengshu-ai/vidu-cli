@@ -32,6 +32,24 @@ pub const SEEDANCE_2_0_MODEL_VERSION: &str = "3.2_a";
 pub const DRAMA_MODEL_VERSION: &str = "viduq3.1-drama-std";
 /// Wan 3 standard, routed through the main-site task API.
 pub const WAN_MODEL_VERSION: &str = "viduq2-drama-std";
+pub const HAPPYWAN_MODEL_VERSION: &str = "happywan";
+pub const HAPPYWAN_MIN_DURATION: i64 = 2;
+pub const HAPPYWAN_MAX_DURATION: i64 = 45;
+const HAPPYWAN_MAX_IMAGES: usize = 50;
+const HAPPYWAN_MAX_VIDEOS: usize = 10;
+const HAPPYWAN_MAX_AUDIOS: usize = 10;
+const IMAGE26_FAST_MODEL_VERSION: &str = "3.2_image_2_6_fast";
+const IMAGE26_PRO_MODEL_VERSION: &str = "3.2_image_2_6_pro";
+pub const IMAGE26_FORMATS: &[&str] = &["png", "svg", "gif"];
+pub const IMAGE26_DEFAULT_GIF_PRESET: &str = "896x896_9";
+pub const IMAGE26_GIF_PRESETS: &[&str] = &["640x640_16", IMAGE26_DEFAULT_GIF_PRESET];
+
+pub fn is_image26_model(model: &str) -> bool {
+    matches!(
+        model,
+        IMAGE26_FAST_MODEL_VERSION | IMAGE26_PRO_MODEL_VERSION
+    )
+}
 const WAN_TASK_TYPES: &[&str] = &[
     "text2video",
     "img2video",
@@ -91,8 +109,11 @@ pub const MODEL_VERSIONS: &[&str] = &[
     "3.2_image_2",
     "3.2_image_2_5_fast",
     "3.2_image_2_5_pro",
+    IMAGE26_FAST_MODEL_VERSION,
+    IMAGE26_PRO_MODEL_VERSION,
     DRAMA_MODEL_VERSION,
     WAN_MODEL_VERSION,
+    HAPPYWAN_MODEL_VERSION,
 ];
 
 pub const RESOLUTIONS: &[&str] = &["480p", "540p", "720p", "1080p", "2k", "4k"];
@@ -241,6 +262,8 @@ fn duration_ranges() -> HashMap<String, HashMap<String, (i64, i64)>> {
     ri.insert("3.2_image_2".into(), (0, 0));
     ri.insert("3.2_image_2_5_fast".into(), (0, 0));
     ri.insert("3.2_image_2_5_pro".into(), (0, 0));
+    ri.insert(IMAGE26_FAST_MODEL_VERSION.into(), (0, 0));
+    ri.insert(IMAGE26_PRO_MODEL_VERSION.into(), (0, 0));
     m.insert("reference2image".into(), ri.clone());
     m.insert("text2image".into(), ri);
     m
@@ -257,6 +280,8 @@ fn model_support() -> HashMap<String, HashSet<String>> {
             "3.2_image_2",
             "3.2_image_2_5_fast",
             "3.2_image_2_5_pro",
+            IMAGE26_FAST_MODEL_VERSION,
+            IMAGE26_PRO_MODEL_VERSION,
         ]),
     );
     m.insert(
@@ -286,6 +311,8 @@ fn model_support() -> HashMap<String, HashSet<String>> {
             "3.2_image_2",
             "3.2_image_2_5_fast",
             "3.2_image_2_5_pro",
+            IMAGE26_FAST_MODEL_VERSION,
+            IMAGE26_PRO_MODEL_VERSION,
         ]),
     );
     m.insert(
@@ -330,12 +357,12 @@ pub fn validate_generation_settings(task_type: &str, settings: &Value) -> String
             sorted_join(&valid_model_versions())
         );
     }
-    let supports_type = if model == WAN_MODEL_VERSION {
-        WAN_TASK_TYPES.contains(&task_type)
-    } else {
-        model_support()
+    let supports_type = match model {
+        WAN_MODEL_VERSION => WAN_TASK_TYPES.contains(&task_type),
+        HAPPYWAN_MODEL_VERSION => task_type == "character2video",
+        _ => model_support()
             .get(task_type)
-            .is_some_and(|models| models.contains(model))
+            .is_some_and(|models| models.contains(model)),
     };
     if !supports_type {
         return format!("model_version {} does not support {}", model, task_type);
@@ -347,6 +374,23 @@ pub fn validate_generation_settings(task_type: &str, settings: &Value) -> String
             _ => return "sample_count must be a positive 32-bit integer".into(),
         },
     };
+    let output_format = settings["output_format"].as_str().unwrap_or("");
+    let gif_preset = settings["gif_preset"].as_str().unwrap_or("");
+    if !output_format.is_empty()
+        && (!["text2image", "reference2image"].contains(&task_type)
+            || (output_format != "png"
+                && (!is_image26_model(model) || !IMAGE26_FORMATS.contains(&output_format))))
+    {
+        return "SVG and GIF output formats require Image 2.6 image generation".into();
+    }
+    if !gif_preset.is_empty()
+        && (output_format != "gif" || !IMAGE26_GIF_PRESETS.contains(&gif_preset))
+    {
+        return "gif_preset must be 640x640_16 or 896x896_9 and requires GIF output".into();
+    }
+    if output_format == "svg" && sample_count > 1 {
+        return "Image 2.6 SVG output requires sample_count 1".into();
+    }
     if model == DRAMA_MODEL_VERSION && sample_count > 4 {
         return "Drama sample_count must be 1-4".into();
     }
@@ -363,6 +407,14 @@ pub fn validate_generation_settings(task_type: &str, settings: &Value) -> String
         },
     };
     let resolution = settings["resolution"].as_str().unwrap_or("");
+    if settings["use_trial"] == true {
+        if !is_image26_model(model) {
+            return "--use-trial is supported for Image 2.6 generation".into();
+        }
+        if resolution != "1080p" || sample_count != 1 || settings["schedule_mode"] != "normal" {
+            return "Image 2.6 trials require 1080p, sample_count 1, and normal scheduling".into();
+        }
+    }
     if resolution.is_empty() {
         return format!("resolution is required for {}", task_type);
     }
@@ -391,9 +443,9 @@ pub fn validate_generation_settings(task_type: &str, settings: &Value) -> String
     if let Err(error) = preferred_schedule_mode(Some(model), settings["schedule_mode"].as_str()) {
         return error;
     }
-    if model == WAN_MODEL_VERSION {
-        return validate_wan_cost(
-            task_type,
+    if [WAN_MODEL_VERSION, HAPPYWAN_MODEL_VERSION].contains(&model) {
+        return validate_wan_settings(
+            model,
             duration,
             resolution,
             aspect_ratio.filter(|ratio| !ratio.is_empty()),
@@ -526,7 +578,17 @@ pub fn validate_task_body(body: &Value) -> String {
     if editor_mode == 2 && model != "3.0" {
         return "professional editor_mode is only supported for model_version 3.0".into();
     }
-    if model != DRAMA_MODEL_VERSION && model != WAN_MODEL_VERSION && prompts.len() > 20 {
+    if model == HAPPYWAN_MODEL_VERSION && prompts.len() > 71 {
+        return "HappyWan allows at most 71 prompt items".into();
+    }
+    if ![
+        DRAMA_MODEL_VERSION,
+        WAN_MODEL_VERSION,
+        HAPPYWAN_MODEL_VERSION,
+    ]
+    .contains(&model)
+        && prompts.len() > 20
+    {
         return "input.prompts allows at most 20 items".into();
     }
     let mut texts = 0usize;
@@ -563,13 +625,20 @@ pub fn validate_task_body(body: &Value) -> String {
                     return "material prompt requires a material object".into();
                 };
                 for field in ["id", "version"] {
+                    let zero_version = model == HAPPYWAN_MODEL_VERSION && field == "version";
                     let value = &material[field];
-                    let valid = value
+                    // Proto history may omit a zero version.
+                    let number = value
                         .as_i64()
                         .or_else(|| value.as_str()?.parse::<i64>().ok())
-                        .is_some_and(|value| value > 0);
-                    if !valid {
-                        return format!("material.{} must be a positive 64-bit integer", field);
+                        .or_else(|| (zero_version && material.get(field).is_none()).then_some(0));
+                    if !number.is_some_and(|value| value >= if zero_version { 0 } else { 1 }) {
+                        let range = if zero_version {
+                            "nonnegative"
+                        } else {
+                            "positive"
+                        };
+                        return format!("material.{field} must be a {range} 64-bit integer");
                     }
                 }
                 if [
@@ -577,6 +646,7 @@ pub fn validate_task_body(body: &Value) -> String {
                     SEEDANCE_2_0_MODEL_VERSION,
                     DRAMA_MODEL_VERSION,
                     WAN_MODEL_VERSION,
+                    HAPPYWAN_MODEL_VERSION,
                 ]
                 .contains(&model)
                 {
@@ -607,7 +677,12 @@ pub fn validate_task_body(body: &Value) -> String {
             _ => return format!("{} does not support '{}' prompt references", model, kind),
         }
     }
-    if ([DRAMA_MODEL_VERSION, WAN_MODEL_VERSION].contains(&model)
+    if ([
+        DRAMA_MODEL_VERSION,
+        WAN_MODEL_VERSION,
+        HAPPYWAN_MODEL_VERSION,
+    ]
+    .contains(&model)
         || (model == "3.4" && task_type == "character2video"))
         && texts != 1
     {
@@ -624,6 +699,21 @@ pub fn validate_task_body(body: &Value) -> String {
     }
     if model == WAN_MODEL_VERSION {
         return validate_wan_task_body(body);
+    }
+    if model == HAPPYWAN_MODEL_VERSION {
+        if images > HAPPYWAN_MAX_IMAGES {
+            return format!("HappyWan allows at most {HAPPYWAN_MAX_IMAGES} direct images");
+        }
+        // The backend resolves material references and checks the expanded image count.
+        if images + videos + audios == 0 && !possible_image_material {
+            return "HappyWan requires at least one image, video, or audio reference".into();
+        }
+        let error = validate_reference_video_count(task_type, model, videos);
+        return if error.is_empty() {
+            validate_reference_audio_count(task_type, model, audios)
+        } else {
+            error
+        };
     }
     match task_type {
         "img2video" if images != 1 => {
@@ -691,6 +781,7 @@ pub fn preferred_schedule_mode(
             Some("3.4"),
             Some(DRAMA_MODEL_VERSION),
             Some(WAN_MODEL_VERSION),
+            Some(HAPPYWAN_MODEL_VERSION),
         ]
         .contains(&model_version)
         .then_some("normal")
@@ -708,11 +799,17 @@ pub fn preferred_schedule_mode(
         if model_version == Some(SEEDANCE_2_0_MODEL_VERSION) && mode == "nopeak" {
             return Err("3.2_a does not support nopeak schedule mode".into());
         }
+        if model_version.is_some_and(is_image26_model) && mode == "nopeak" {
+            return Err("Image 2.6 does not support nopeak schedule mode".into());
+        }
         if model_version == Some(DRAMA_MODEL_VERSION) && mode != "normal" {
             return Err("viduq3.1-drama-std supports only --schedule-mode normal (credits)".into());
         }
         if model_version == Some(WAN_MODEL_VERSION) && mode != "normal" {
             return Err("Wan 3 supports only --schedule-mode normal (credits)".into());
+        }
+        if model_version == Some(HAPPYWAN_MODEL_VERSION) && mode != "normal" {
+            return Err("HappyWan supports only --schedule-mode normal (credits)".into());
         }
     }
     Ok(mode.map(str::to_string))
@@ -750,32 +847,29 @@ pub fn validate_drama_cost(
     validate_generation_settings(task_type, &settings)
 }
 
-pub fn validate_wan_cost(
-    task_type: &str,
+fn validate_wan_settings(
+    model: &str,
     duration: i64,
     resolution: &str,
     aspect_ratio: Option<&str>,
     transition: Option<&str>,
     sample_count: i64,
 ) -> String {
-    if !WAN_TASK_TYPES.contains(&task_type) {
+    let (name, min, max) = if model == HAPPYWAN_MODEL_VERSION {
+        ("HappyWan", HAPPYWAN_MIN_DURATION, HAPPYWAN_MAX_DURATION)
+    } else {
+        ("Wan 3", 2, 30)
+    };
+    if !(min..=max).contains(&duration) {
         return format!(
-            "model_version {} does not support {}",
-            WAN_MODEL_VERSION, task_type
-        );
-    }
-    // Wan output uses the same 2-30s range with or without video references.
-    if !(2..=30).contains(&duration) {
-        return format!(
-            "Wan 3 duration {} out of range [2, 30]; automatic duration is not supported",
-            duration
+            "{name} duration {duration} out of range [{min}, {max}]; automatic duration is not supported"
         );
     }
     if !["480p", "720p", "1080p"].contains(&resolution) {
-        return format!("Invalid resolution '{}' for Wan 3", resolution);
+        return format!("Invalid resolution '{resolution}' for {name}");
     }
     if aspect_ratio.is_some_and(|ratio| !WAN_ASPECT_RATIOS.contains(&ratio)) {
-        return "Invalid aspect_ratio for Wan 3".into();
+        return format!("Invalid aspect_ratio for {name}");
     }
     if transition
         .is_some_and(|transition| !transition.is_empty() && !TRANSITIONS.contains(&transition))
@@ -783,7 +877,7 @@ pub fn validate_wan_cost(
         return "Invalid transition protocol value".into();
     }
     if !(1..=4).contains(&sample_count) {
-        return "Wan 3 sample_count must be 1-4".into();
+        return format!("{name} sample_count must be 1-4");
     }
     String::new()
 }
@@ -791,8 +885,8 @@ pub fn validate_wan_cost(
 fn validate_wan_task_body(body: &Value) -> String {
     let settings = &body["settings"];
     let task_type = body["type"].as_str().unwrap_or("");
-    let error = validate_wan_cost(
-        task_type,
+    let error = validate_wan_settings(
+        WAN_MODEL_VERSION,
         settings["duration"].as_i64().unwrap_or(0),
         settings["resolution"].as_str().unwrap_or(""),
         settings["aspect_ratio"].as_str(),
@@ -981,17 +1075,17 @@ pub fn validate_reference_audio_count(
             "3.4",
             DRAMA_MODEL_VERSION,
             WAN_MODEL_VERSION,
+            HAPPYWAN_MODEL_VERSION,
         ]
         .contains(&model_version)
     {
-        return "Audio input is only supported for character2video with model_version 3.2_a, 3.4, viduq3.1-drama-std, or viduq2-drama-std".into();
+        return "Audio input is only supported for character2video with model_version 3.2_a, 3.4, viduq3.1-drama-std, viduq2-drama-std, or happywan".into();
     }
-    let max_count = if model_version == DRAMA_MODEL_VERSION {
-        10
-    } else if model_version == WAN_MODEL_VERSION {
-        5
-    } else {
-        3
+    let max_count = match model_version {
+        DRAMA_MODEL_VERSION => 10,
+        WAN_MODEL_VERSION => 5,
+        HAPPYWAN_MODEL_VERSION => HAPPYWAN_MAX_AUDIOS,
+        _ => 3,
     };
     if count > max_count {
         return format!("Too many audio inputs: {}. Max: {}", count, max_count);
@@ -1013,21 +1107,21 @@ pub fn validate_reference_video_count(
             SEEDANCE_2_0_MODEL_VERSION,
             DRAMA_MODEL_VERSION,
             WAN_MODEL_VERSION,
+            HAPPYWAN_MODEL_VERSION,
         ]
         .contains(&model_version)
     {
-        return "Video input is only supported for character2video with model_version 3.1_pro, 3.2_a, viduq3.1-drama-std, or viduq2-drama-std".into();
+        return "Video input is only supported for character2video with model_version 3.1_pro, 3.2_a, viduq3.1-drama-std, viduq2-drama-std, or happywan".into();
     }
     if model_version == "3.1_pro" {
         // The workflow trims video/image references to its 48-slot budget.
         return String::new();
     }
-    let max_count = if model_version == WAN_MODEL_VERSION {
-        5
-    } else if model_version == DRAMA_MODEL_VERSION {
-        10
-    } else {
-        3
+    let max_count = match model_version {
+        WAN_MODEL_VERSION => 5,
+        DRAMA_MODEL_VERSION => 10,
+        HAPPYWAN_MODEL_VERSION => HAPPYWAN_MAX_VIDEOS,
+        _ => 3,
     };
     if count > max_count {
         return format!("Too many video inputs: {}. Max: {}", count, max_count);
@@ -1079,7 +1173,12 @@ pub fn validate_reference_video_file(path: &str) -> String {
     String::new()
 }
 
-pub fn validate_wan_media_dimensions(width: u32, height: u32, max: u32) -> Result<(), String> {
+pub fn validate_wan_media_dimensions(
+    width: u32,
+    height: u32,
+    max: u32,
+    model: &str,
+) -> Result<(), String> {
     if width < 240
         || height < 240
         || width > max
@@ -1088,8 +1187,7 @@ pub fn validate_wan_media_dimensions(width: u32, height: u32, max: u32) -> Resul
         || u64::from(height) > 8 * u64::from(width)
     {
         return Err(format!(
-            "Wan 3 media dimensions {}x{} require sides 240-{} and aspect ratio 1:8-8:1",
-            width, height, max
+            "{model} media dimensions {width}x{height} require sides 240-{max} and aspect ratio 1:8-8:1"
         ));
     }
     Ok(())
@@ -1105,32 +1203,44 @@ pub fn validate_wan_video_dimensions(width: u32, height: u32) -> Result<(), Stri
     Ok(())
 }
 
-pub fn validate_wan_image_file(path: &str) -> String {
+pub fn validate_wan_image_file(path: &str, model: &str) -> String {
+    let is_happywan = model == HAPPYWAN_MODEL_VERSION;
+    let (name, max_mib) = if is_happywan {
+        ("HappyWan", 30)
+    } else {
+        ("Wan 3", 20)
+    };
     let p = Path::new(path);
     let size = match std::fs::metadata(p) {
         Ok(metadata) => metadata.len(),
         Err(_) => return format!("Image file not found: {}", path),
     };
-    if size == 0 || size > 20 * 1024 * 1024 {
-        return "Wan 3 image size must be greater than zero and at most 20MB".into();
+    if size == 0 || size > max_mib * 1024 * 1024 {
+        return format!("{name} image size must be greater than zero and at most {max_mib}MB");
     }
     let reader = match image::ImageReader::open(p).and_then(|reader| reader.with_guessed_format()) {
         Ok(reader) => reader,
-        Err(_) => return "Cannot read Wan 3 image format".into(),
+        Err(_) => return format!("Cannot read {name} image format"),
     };
-    if !matches!(
-        reader.format(),
+    let supported_format = match reader.format() {
         Some(
             image::ImageFormat::Jpeg
-                | image::ImageFormat::Png
-                | image::ImageFormat::Bmp
-                | image::ImageFormat::WebP
-        )
-    ) {
-        return "Wan 3 images must be JPEG, PNG, BMP or WEBP".into();
+            | image::ImageFormat::Png
+            | image::ImageFormat::Bmp
+            | image::ImageFormat::WebP,
+        ) => true,
+        Some(image::ImageFormat::Tiff | image::ImageFormat::Gif) => is_happywan,
+        _ => false,
+    };
+    if !supported_format {
+        return if is_happywan {
+            "HappyWan images must be JPEG, PNG, BMP, WEBP, TIFF or GIF".into()
+        } else {
+            "Wan 3 images must be JPEG, PNG, BMP or WEBP".into()
+        };
     }
     // Reject alpha-bearing input before JPEG compression can remove the channel.
-    if reader.format() == Some(image::ImageFormat::Png) {
+    if !is_happywan && reader.format() == Some(image::ImageFormat::Png) {
         match image::open(p) {
             Ok(image) if image.color().has_alpha() => {
                 return "Wan 3 PNG images must not contain an alpha channel".into()
@@ -1140,10 +1250,10 @@ pub fn validate_wan_image_file(path: &str) -> String {
         }
     }
     match reader.into_dimensions() {
-        Ok((width, height)) => validate_wan_media_dimensions(width, height, 8000)
+        Ok((width, height)) => validate_wan_media_dimensions(width, height, 8000, name)
             .err()
             .unwrap_or_default(),
-        Err(_) => "Cannot read Wan 3 image dimensions".into(),
+        Err(_) => format!("Cannot read {name} image dimensions"),
     }
 }
 
@@ -1209,7 +1319,12 @@ pub fn validate_seedance_video_file(path: &str) -> String {
     validate_reference_video_file(path)
 }
 
-pub fn validate_wan_video_file(path: &str) -> String {
+pub fn validate_wan_video_file(path: &str, model: &str) -> String {
+    let (name, max_mib) = if model == HAPPYWAN_MODEL_VERSION {
+        ("HappyWan", 200)
+    } else {
+        ("Wan 3", 100)
+    };
     let p = Path::new(path);
     let ext = p
         .extension()
@@ -1217,7 +1332,7 @@ pub fn validate_wan_video_file(path: &str) -> String {
         .unwrap_or("")
         .to_ascii_lowercase();
     if !["mp4", "mov"].contains(&ext.as_str()) {
-        return "Wan 3 reference videos must be MP4 or MOV".into();
+        return format!("{name} reference videos must be MP4 or MOV");
     }
     if !p.is_file() {
         return format!("Video file not found: {}", path);
@@ -1228,8 +1343,8 @@ pub fn validate_wan_video_file(path: &str) -> String {
     let size = std::fs::metadata(p)
         .map(|metadata| metadata.len())
         .unwrap_or(0);
-    if size == 0 || size > 100 * 1024 * 1024 {
-        return "Wan 3 video size must be greater than zero and at most 100MB".into();
+    if size == 0 || size > max_mib * 1024 * 1024 {
+        return format!("{name} video size must be greater than zero and at most {max_mib}MB");
     }
     String::new()
 }
@@ -2192,12 +2307,12 @@ mod tests {
         let mut combinations = 0;
         for task_type in TASK_TYPES {
             for model in MODEL_VERSIONS {
-                let supported = if *model == WAN_MODEL_VERSION {
-                    WAN_TASK_TYPES.contains(task_type)
-                } else {
-                    model_support()
+                let supported = match *model {
+                    WAN_MODEL_VERSION => WAN_TASK_TYPES.contains(task_type),
+                    HAPPYWAN_MODEL_VERSION => *task_type == "character2video",
+                    _ => model_support()
                         .get(*task_type)
-                        .is_some_and(|models| models.contains(*model))
+                        .is_some_and(|models| models.contains(*model)),
                 };
                 if !supported {
                     continue;
@@ -2231,7 +2346,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(combinations, 37);
+        assert_eq!(combinations, 42);
     }
 
     #[test]
@@ -2389,19 +2504,27 @@ mod tests {
         }
         for duration in [-1, 0, 1, 31] {
             assert!(
-                validate_wan_cost("text2video", duration, "720p", None, None, 1)
+                validate_wan_settings(WAN_MODEL_VERSION, duration, "720p", None, None, 1)
                     .contains("out of range")
             );
         }
         for resolution in ["540p", "4k"] {
-            assert!(!validate_wan_cost("text2video", 5, resolution, None, None, 1).is_empty());
+            assert!(
+                !validate_wan_settings(WAN_MODEL_VERSION, 5, resolution, None, None, 1).is_empty()
+            );
         }
         for count in [0, 5] {
-            assert!(!validate_wan_cost("text2video", 5, "720p", None, None, count).is_empty());
+            assert!(
+                !validate_wan_settings(WAN_MODEL_VERSION, 5, "720p", None, None, count).is_empty()
+            );
         }
-        assert!(!validate_wan_cost("text2image", 5, "720p", None, None, 1).is_empty());
+        let unsupported = make_body("text2image", WAN_MODEL_VERSION, 5, 0, 0);
+        assert!(
+            validate_generation_settings("text2image", &unsupported["settings"])
+                .contains("does not support")
+        );
         assert_eq!(
-            validate_wan_cost("text2video", 5, "720p", None, Some("speed"), 1),
+            validate_wan_settings(WAN_MODEL_VERSION, 5, "720p", None, Some("speed"), 1),
             ""
         );
         assert_eq!(
@@ -2443,6 +2566,44 @@ mod tests {
     }
 
     #[test]
+    fn happywan_accepts_the_full_reference_budget_and_checks_each_modality() {
+        let mut body = make_body("character2video", HAPPYWAN_MODEL_VERSION, 45, 50, 0);
+        let prompts = body["input"]["prompts"].as_array_mut().unwrap();
+        for kind in ["video", "audio"] {
+            prompts.extend((0..10).map(|_| json!({"type":kind,"content":"ssupload:?id=1"})));
+        }
+        assert_eq!(validate_task_body(&body), "");
+
+        for (removed, added, error) in [
+            ("video", "image", "50 direct images"),
+            ("image", "video", "Too many video inputs"),
+            ("image", "audio", "Too many audio inputs"),
+        ] {
+            let mut invalid = body.clone();
+            let prompts = invalid["input"]["prompts"].as_array_mut().unwrap();
+            let index = prompts.iter().position(|p| p["type"] == removed).unwrap();
+            prompts[index]["type"] = json!(added);
+            assert!(validate_task_body(&invalid).contains(error));
+        }
+        body["input"]["prompts"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"type":"material","material":{"id":"1","version":"0"}}));
+        assert!(validate_task_body(&body).contains("71 prompt items"));
+        let mut material = make_body("character2video", HAPPYWAN_MODEL_VERSION, 2, 0, 1);
+        material["input"]["prompts"][1]["material"]["version"] = json!("0");
+        assert_eq!(validate_task_body(&material), "");
+        assert!(validate_task_body(&make_body(
+            "character2video",
+            HAPPYWAN_MODEL_VERSION,
+            5,
+            0,
+            0
+        ))
+        .contains("at least one"));
+    }
+
+    #[test]
     fn wan_local_media_limits_do_not_use_drama_geometry_or_file_size() {
         // Video accepts ratios beyond 8:1 when both sides meet its documented limits.
         for (width, height) in [(240, 4096), (4096, 240), (240, 1921)] {
@@ -2452,20 +2613,26 @@ mod tests {
             assert!(validate_wan_video_dimensions(width, height).is_err());
         }
         // Images retain their separate 8:1 ratio limit.
-        assert!(validate_wan_media_dimensions(240, 1921, 8000).is_err());
+        assert!(validate_wan_media_dimensions(240, 1921, 8000, "Wan 3").is_err());
         let directory = tempfile::tempdir().unwrap();
         let video = directory.path().join("large.mp4");
         std::fs::File::create(&video)
             .unwrap()
             .set_len(60 * 1024 * 1024)
             .unwrap();
-        assert_eq!(validate_wan_video_file(video.to_str().unwrap()), "");
+        assert_eq!(
+            validate_wan_video_file(video.to_str().unwrap(), WAN_MODEL_VERSION),
+            ""
+        );
         assert_eq!(validate_reference_video_file(video.to_str().unwrap()), "");
         let image = directory.path().join("small.png");
         image::RgbImage::new(240, 240).save(&image).unwrap();
-        assert_eq!(validate_wan_image_file(image.to_str().unwrap()), "");
+        assert_eq!(
+            validate_wan_image_file(image.to_str().unwrap(), WAN_MODEL_VERSION),
+            ""
+        );
         image::RgbImage::new(239, 240).save(&image).unwrap();
-        assert!(!validate_wan_image_file(image.to_str().unwrap()).is_empty());
+        assert!(!validate_wan_image_file(image.to_str().unwrap(), WAN_MODEL_VERSION).is_empty());
     }
 
     #[test]
@@ -2475,13 +2642,25 @@ mod tests {
         let file = std::fs::File::create(&video).unwrap();
         file.set_len(100 * 1024 * 1024).unwrap();
         // Container names are checked here; actual media parsing remains in the task layer.
-        assert_eq!(validate_wan_video_file(video.to_str().unwrap()), "");
+        assert_eq!(
+            validate_wan_video_file(video.to_str().unwrap(), WAN_MODEL_VERSION),
+            ""
+        );
         assert_eq!(validate_reference_video_file(video.to_str().unwrap()), "");
         file.set_len(100 * 1024 * 1024 + 1).unwrap();
-        assert!(validate_wan_video_file(video.to_str().unwrap()).contains("100MB"));
+        assert!(
+            validate_wan_video_file(video.to_str().unwrap(), WAN_MODEL_VERSION).contains("100MB")
+        );
+        assert_eq!(
+            validate_wan_video_file(video.to_str().unwrap(), HAPPYWAN_MODEL_VERSION),
+            ""
+        );
         assert_eq!(validate_reference_video_file(video.to_str().unwrap()), "");
         file.set_len(0).unwrap();
-        assert!(validate_wan_video_file(video.to_str().unwrap()).contains("greater than zero"));
+        assert!(
+            validate_wan_video_file(video.to_str().unwrap(), WAN_MODEL_VERSION)
+                .contains("greater than zero")
+        );
     }
 
     #[test]
@@ -2557,7 +2736,7 @@ mod tests {
             .push(json!({"type":"video","content":"ssupload:?id=1"}));
         // Video references do not lower the minimum output duration.
         assert!(!validate_task_body(&body).is_empty());
-        assert!(!validate_wan_cost("character2video", 1, "720p", None, None, 1).is_empty());
+        assert!(!validate_wan_settings(WAN_MODEL_VERSION, 1, "720p", None, None, 1).is_empty());
         body["settings"]["duration"] = json!(2);
         assert_eq!(validate_task_body(&body), "");
     }
@@ -2583,10 +2762,20 @@ mod tests {
         assert!(validate_seedance_image_file(bmp.to_str().unwrap()).is_ok());
         let png = dir.path().join("reference.png");
         image::RgbaImage::new(300, 300).save(&png).unwrap();
-        assert!(validate_wan_image_file(png.to_str().unwrap()).contains("alpha channel"));
+        assert!(
+            validate_wan_image_file(png.to_str().unwrap(), WAN_MODEL_VERSION)
+                .contains("alpha channel")
+        );
+        assert_eq!(
+            validate_wan_image_file(png.to_str().unwrap(), HAPPYWAN_MODEL_VERSION),
+            ""
+        );
         assert!(validate_seedance_image_file(png.to_str().unwrap()).is_ok());
         image::RgbImage::new(300, 300).save(&png).unwrap();
-        assert_eq!(validate_wan_image_file(png.to_str().unwrap()), "");
+        assert_eq!(
+            validate_wan_image_file(png.to_str().unwrap(), WAN_MODEL_VERSION),
+            ""
+        );
         // Check the source byte limit before decoding or upload compression.
         let file = std::fs::OpenOptions::new().write(true).open(&bmp).unwrap();
         file.set_len(30 * 1024 * 1024).unwrap();
@@ -2594,7 +2783,7 @@ mod tests {
             .unwrap_err()
             .contains("smaller than 30MB"));
         assert!(validate_seedance_video_file("reference.avi").contains("MP4 or MOV"));
-        assert!(validate_wan_video_file("reference.mkv").contains("MP4 or MOV"));
+        assert!(validate_wan_video_file("reference.mkv", WAN_MODEL_VERSION).contains("MP4 or MOV"));
     }
 
     #[test]
