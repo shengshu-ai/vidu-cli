@@ -80,14 +80,14 @@ vidu-cli task submit --type <TYPE> --prompt <PROMPT> \
 
 | 选项 | 默认值 | 说明 |
 |------|--------|------|
-| `--duration` | Drama/Wan 3：5；旧视频模型：必填 | 视频时长（秒）。Drama 支持 4–30 秒；Wan 3 无视频时 2–30 秒，有视频时 2–30 秒且输入+输出 ≤30 秒；图片任务忽略此项 |
-| `--resolution` | Drama/Wan 3：720p；旧版 submit 模型：必填 | 输出分辨率。旧模型的 cost 查询仍默认 1080p |
+| `--duration` | Drama、Wan 3、HappyWan：5；旧视频模型：必填 | 视频时长（秒）。Drama 支持 4–30 秒，Wan 3 支持 2–30 秒且输入视频与输出合计 ≤30 秒，HappyWan 支持 2–45 秒。图片任务忽略此项 |
+| `--resolution` | Drama、Wan 3、HappyWan：720p；旧版 submit 模型：必填 | 输出分辨率。旧模型的 cost 查询仍默认 1080p |
 | `--aspect-ratio` | Drama/Wan：16:9；其他省略交后端 | 图片支持正数 `w:h` 或 `auto`；`3.1` 图片限 1:10–10:1。Image 2.5 含 `3:2`、`2:3`、`21:9`、`9:21`；普通 Vidu 视频允许透传正数 `w:h`；SD2.0/Wan 含 `21:9` / `adaptive`；SD2.5 保留原有五种比例 |
-| `--schedule-mode` | auto | `nopeak` 使用闲时额度，资格、剩余额度及任务/模型限制由服务端校验；`claw_pass` 使用通行证额度；`normal` 使用积分。Q4 默认 `normal`，不支持 `claw_pass`，并可按服务端规则使用 `nopeak`。SD 禁止 `nopeak`；Drama/Wan 3 只支持积分模式 `normal`。其他模型省略时自动检测有效 claw pass，否则使用 `normal` |
+| `--schedule-mode` | auto | `nopeak` 使用闲时额度，资格、剩余额度及任务/模型限制由服务端校验；`claw_pass` 使用通行证额度；`normal` 使用积分。Q4 默认 `normal`，不支持 `claw_pass`，并可按服务端规则使用 `nopeak`。SD 禁止 `nopeak`；Drama、Wan 3 和 HappyWan 只支持积分模式 `normal`。其他模型省略时自动检测有效 claw pass，否则使用 `normal` |
 | `--with-audio` | 保持现有行为 | 控制支持模型的视频输出是否生成音频。`--with-audio` 开启，`--with-audio=false` 关闭；支持 `submit`、`cost`、`rerun`，与参考音频输入 `--audio` 分开使用 |
-| `--audio` | - | `character2video` 的 SD（`3.2_a`）、Q4、Drama 或 Wan 3 参考音频。SD2.0/Q4 最多 3 段，均为 WAV/MP3；SD2.0 每段 ≤15 MiB、取整后 2–15 秒且合计 ≤15 秒；Q4 每段 ≤20 MiB、取整后 1–16 秒。Drama 最多 10 段，本地每段 ≤15 MiB、取整后每段 4–30 秒且合计 ≤30 秒。Wan 3 最多 5 段，每段 ≤15 MiB、合计 ≤15 秒，无单段最小时长限制 |
+| `--audio` | - | `character2video` 的 SD（`3.2_a`）、Q4、Drama、Wan 3 或 HappyWan 参考音频。SD2.0/Q4 最多 3 段，均为 WAV/MP3；SD2.0 每段 ≤15 MiB、取整后 2–15 秒且合计 ≤15 秒；Q4 每段 ≤20 MiB、取整后 1–16 秒。Drama 最多 10 段，本地每段 ≤15 MiB、取整后每段 4–30 秒且合计 ≤30 秒。Wan 3 最多 5 段，每段 ≤15 MiB、合计 ≤15 秒，无单段最小时长限制。HappyWan 最多 10 段，每段 WAV/MP3 ≤15 MiB、时长 2–45 秒，合计 ≤45 秒 |
 | `--transition` | - | `img2video` / `headtailimg2video`：`3.0` 使用 `creative` / `stable`（图生默认 `stable`，首尾帧省略时不下发），`3.1` / `3.2` 通过 `pro` / `speed` 选择版本；3.0/3.1/3.2 图生必须有转场，首尾帧可省略；`character2video 3.2` 必须有转场（`pro` / `speed` / `pro_ad` 选择其版本）（营销模式时长 3–16 秒）；`text2video 3.2` 的 `pro` / `speed` 用于选择变体，其他已知协议枚举也会原样提交。已知枚举原样透传，由后端判断试用、权限和计费；Q4 在后续阶段清空，Drama/Wan 生成端不使用 |
-| `--sample-count` | 1 | 正 int32；Drama/Wan 为 1–4，其他套餐及动态数量限制由后端判断 |
+| `--sample-count` | 1 | 正 int32；Drama、Wan 3 和 HappyWan 为 1–4，其他套餐及动态数量限制由后端判断 |
 | `--codec` | h265 | `h264`、`h265`、`h264_pro`、`h265_pro`；pro 编码的会员资格由服务端校验 |
 | `--movement-amplitude` | auto | 视频运动幅度 |
 
@@ -97,6 +97,7 @@ vidu-cli task submit --type <TYPE> --prompt <PROMPT> \
 |-------------|-------------------|
 | Q4（`3.4`）的 `img2video`、`character2video` | 20000 字符 |
 | Wan 3（`viduq2-drama-std`）的四类视频任务 | 20000 字符 |
+| HappyWan（`happywan`）的 `character2video` | 15000 字符 |
 | 其他已支持的生成组合，包括 SD、Q3.1 Drama 和图片任务 | 5000 字符 |
 
 通过 `--prompt-path` / `--prompt-file` 读取的 UTF-8 提示词文件还须不超过 1 MiB，这是本地文件读取限制。普通任务最多 20 个 prompt 对象，文本、图片和素材等均占用对象数量；Drama/Wan 使用各自独立的媒体数量规则。TTS 另有下文的分段及合计长度限制。
@@ -120,8 +121,10 @@ vidu-cli task submit --type <TYPE> --prompt <PROMPT> \
 | `character2video`（Q4） | 3.4 | 1-16s | 540p, 720p, 1080p, 2k, 4k | 正数 w:h | 超过 10 秒及 2k/4k 需会员 |
 | `character2video`（Q3.1 Drama） | `viduq3.1-drama-std` | 4–30 秒（默认 5 秒） | 480p、720p（默认）、1080p | 16:9（默认）、9:16、1:1、4:3、3:4 | Seedance 2.5 |
 | `text2video`、`img2video`、`headtailimg2video`、`character2video`（Wan 3） | `viduq2-drama-std` | 无视频 2–30 秒；有视频 2–30 秒且输入+输出 ≤30 秒（默认 5 秒） | 480p、720p（默认）、1080p | 16:9（默认）、9:16、1:1、4:3、3:4、21:9、adaptive | Wan 3 |
+| `character2video`（HappyWan） | `happywan` | 2–45 秒（默认 5 秒） | 480p、720p（默认）、1080p | 16:9（默认）、9:16、1:1、4:3、3:4、21:9、adaptive | HappyWan |
 | `text2image` | 3.1, 3.2_fast_m, 3.2_pro_m, 3.2_image_2, 3.2_image_2_5_fast, 3.2_image_2_5_pro | 0（图片） | 1080p, 2k, 4k | 正数w:h/auto；3.1限1:10–10:1 | 3.2_pro_m、3.2_image_2、Image 2.5 Fast / Pro |
 | `reference2image` | 3.1, 3.2_fast_m, 3.2_pro_m, 3.2_image_2, 3.2_image_2_5_fast, 3.2_image_2_5_pro | 0（图片） | 1080p, 2k, 4k | 正数w:h/auto；3.1限1:10–10:1 | 3.2_pro_m、3.2_image_2、Image 2.5 Fast / Pro |
+| `text2image`、`reference2image`（Image 2.6） | `3.2_image_2_6_fast`、`3.2_image_2_6_pro` | 0（图片） | 1080p（默认）、2k、4k；GIF 使用 1080p 设置 | 正数 w:h 或 auto；GIF 使用 1:1 | Image 2.6 Fast / Pro |
 
 **会员功能**：Seedance 2.0（`3.2_a`）、Seedance 2.5（`viduq3.1-drama-std`，下文也称 Q3.1 Drama）、Wan 3（`viduq2-drama-std`）、`3.2_pro_m`、`3.2_image_2` 和 Image 2.5（`3.2_image_2_5_fast` / `3.2_image_2_5_pro`）需有效会员权益，可用试用以服务端判定为准。会员权益要求同样适用于 `task rerun` 使用这些模型生成新任务。积分计费说明不代表已具备模型使用权益。表中“—”表示此处未标注会员要求。
 
@@ -173,6 +176,42 @@ vidu-cli task submit --type character2video --prompt "参考人物、镜头和�
 
 # 使用与生成相同的默认参数报价，不创建任务或上传素材
 vidu-cli task cost --type text2video --model-version viduq2-drama-std
+```
+
+**HappyWan 参考生视频**
+
+HappyWan 需要有效会员权益，使用 `normal` 积分模式，每次可生成 1–4 个样本，输出自带音频。提交时需要一条文本提示词和至少一个图片、视频或音频参考，最多可用 50 张图、10 段视频及 10 段音频。文本与主体等提示项合计最多 71 项。已上传的素材和主体展开后的图片由服务端校验。
+
+- 图片支持 JPEG、PNG、BMP、WebP、TIFF、GIF，上传压缩前最大 30 MiB，边长 240–8000 像素。
+- 视频支持 MP4/MOV，单段最大 200 MiB，边长 240–4096 像素。图片和视频的宽高比均须在 1:8–8:1 内。
+- 音频支持 WAV/MP3，单段最大 15 MiB。视频和音频单段均为 2–45 秒，每种类型各自合计最多 45 秒，输出时长单独限制为 2–45 秒。
+
+报价使用服务端当前价格。有参考视频时，通过 `--reference-video-duration-ms` 传入所有参考视频的总毫秒数。只使用图片或音频时可省略该参数。
+
+```bash
+# 参考视频 5 秒，输出 10 秒
+vidu-cli task cost --type character2video --model-version happywan \
+  --duration 10 --reference-video-duration-ms 5000
+
+vidu-cli task submit --type character2video --model-version happywan \
+  --prompt "用图 1 的角色延续视频 1 的镜头" \
+  --image ./character.jpg --video ./reference.mp4 --duration 10 --wait
+```
+
+**Image 2.6 输出格式**
+
+Image 2.6 Fast 和 Pro 的 `task submit`、`task cost` 和 `task rerun` 都支持 `--output-format png|svg|gif`，默认 PNG。SVG 每次生成一张。GIF 可用 `--gif-preset` 选择 `640x640_16`（16 帧）或 `896x896_9`（9 帧，默认值）。GIF 始终使用方形设置，预设指定目标尺寸和帧数。重跑默认保留历史格式和预设。
+
+Image 2.6 需要有效会员权益或符合条件的试用，由服务端判断。支持普通积分及服务端允许的通行证额度。闲时模式不可用。
+有可用试用次数时，可在 `task submit` 或 `task rerun` 中加 `--use-trial`。试用使用 1080p 设置、单样本和普通调度。`task cost` 返回付费报价。
+
+```bash
+vidu-cli task cost --type text2image --model-version 3.2_image_2_6_fast \
+  --output-format gif --gif-preset 640x640_16
+
+vidu-cli task submit --type reference2image --model-version 3.2_image_2_6_pro \
+  --image ./sketch.png --prompt "把这张草图转成简洁的矢量插画" \
+  --output-format svg --wait --output ./artwork.svg
 ```
 
 **示例：**
