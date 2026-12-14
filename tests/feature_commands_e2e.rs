@@ -581,6 +581,33 @@ fn invalid_generation_settings_match_submit_cost_and_rerun_without_uploads() {
         ("img2video", "3.4", "2", "720p", "1", "normal", "duration"),
         ("img2video", "3.4", "3", "480p", "1", "normal", "resolution"),
         (
+            "text2video",
+            "happywan",
+            "5",
+            "720p",
+            "1",
+            "normal",
+            "support",
+        ),
+        (
+            "character2video",
+            "happywan",
+            "46",
+            "720p",
+            "1",
+            "normal",
+            "duration",
+        ),
+        (
+            "character2video",
+            "happywan",
+            "5",
+            "720p",
+            "1",
+            "nopeak",
+            "normal",
+        ),
+        (
             "character2video",
             "viduq3.1-drama-std",
             "5",
@@ -844,6 +871,261 @@ fn image25_additional_ratios_are_shared_by_submit_cost_and_rerun() {
             server.finish();
         }
     }
+}
+
+#[test]
+fn image26_submit_and_cost_share_the_effective_output_settings() {
+    for (kind, model, options, format, resolution, ratio, preset) in [
+        (
+            "text2image",
+            "3.2_image_2_6_fast",
+            &[][..],
+            "png",
+            "1080p",
+            None,
+            None,
+        ),
+        (
+            "reference2image",
+            "3.2_image_2_6_pro",
+            &["--output-format", "svg", "--resolution", "2k"][..],
+            "svg",
+            "2k",
+            None,
+            None,
+        ),
+        (
+            "text2image",
+            "3.2_image_2_6_pro",
+            &["--output-format", "gif"][..],
+            "gif",
+            "1080p",
+            Some("1:1"),
+            Some("896x896_9"),
+        ),
+        (
+            "reference2image",
+            "3.2_image_2_6_fast",
+            &[
+                "--output-format",
+                "gif",
+                "--gif-preset",
+                "640x640_16",
+                "--resolution",
+                "4k",
+                "--aspect-ratio",
+                "16:9",
+            ][..],
+            "gif",
+            "1080p",
+            Some("1:1"),
+            Some("640x640_16"),
+        ),
+    ] {
+        let mut query = vec![
+            ("type", kind),
+            ("settings.model_version", model),
+            ("settings.output_format", format),
+            ("settings.resolution", resolution),
+            ("settings.duration", "0"),
+            ("settings.sample_count", "1"),
+            ("settings.codec", "h265"),
+            ("settings.schedule_mode", "normal"),
+        ];
+        if let Some(ratio) = ratio {
+            query.push(("settings.aspect_ratio", ratio));
+        }
+        if let Some(preset) = preset {
+            query.push(("settings.gif_preset", preset));
+        }
+        let server = Mock::new(|_| {
+            vec![
+                Step::json("POST", "/vidu/v1/tasks", json!({"id":"image26"})).check(
+                    move |request| {
+                        let body = request.json();
+                        let settings = &body["settings"];
+                        assert_eq!(body["type"], kind);
+                        assert_eq!(settings["model_version"], model);
+                        assert_eq!(settings["duration"], 0);
+                        assert_eq!(settings["output_format"], format);
+                        assert_eq!(settings["resolution"], resolution);
+                        assert_eq!(settings["aspect_ratio"].as_str(), ratio);
+                        assert_eq!(settings["gif_preset"].as_str(), preset);
+                        if kind == "reference2image" {
+                            assert_eq!(body["input"]["prompts"][1]["content"], "ssupload:?id=42");
+                        }
+                    },
+                ),
+                get("/vidu/v1/tasks/credits", json!({"cost_credits":18})).query(&query),
+            ]
+        });
+        let common = [
+            "--type",
+            kind,
+            "--model-version",
+            model,
+            "--schedule-mode",
+            "normal",
+        ];
+        let mut submit = vec!["task", "submit", "--prompt", "a geometric fox"];
+        submit.extend(common);
+        submit.extend_from_slice(options);
+        if kind == "reference2image" {
+            submit.extend(["--image", "ssupload:?id=42"]);
+        }
+        envelope(&server.run(&submit), true);
+        let mut cost = vec!["task", "cost"];
+        cost.extend(common);
+        cost.extend_from_slice(options);
+        assert_eq!(envelope(&server.run(&cost), true)["cost_credits"], 18);
+        server.finish();
+    }
+}
+
+#[test]
+fn image26_rerun_preserves_the_gif_preset_and_clears_it_after_a_format_change() {
+    let raw = json!({
+        "type":"text2image",
+        "input":{"prompts":[{"type":"text","content":"a fox"}]},
+        "settings":{"model_version":"3.2_image_2_6_pro","output_format":"gif",
+            "gif_preset":"640x640_16","resolution":"1080p","aspect_ratio":"1:1","schedule_mode":"normal"}
+    });
+    for (args, expected_format, expected_preset) in [
+        (&[][..], "gif", Some("640x640_16")),
+        (&["--output-format", "svg"][..], "svg", None),
+        (&["--model-version", "3.2_image_2_5_pro"][..], "", None),
+    ] {
+        let server = Mock::new(|_| {
+            vec![
+                get("/vidu/v1/tasks/old", raw.clone()),
+                Step::json("POST", "/vidu/v1/tasks", json!({"id":"rerun"})).check(move |request| {
+                    let body = request.json();
+                    let settings = &body["settings"];
+                    assert_eq!(
+                        settings["output_format"].as_str().unwrap_or(""),
+                        expected_format
+                    );
+                    assert_eq!(settings["gif_preset"].as_str(), expected_preset);
+                }),
+            ]
+        });
+        let mut command = vec!["task", "rerun", "old"];
+        command.extend_from_slice(args);
+        envelope(&server.run(&command), true);
+        server.finish();
+    }
+}
+
+#[test]
+fn image26_trial_is_explicit_for_new_and_rerun_tasks() {
+    let source = json!({"type":"text2image", "input":{"prompts":[{"type":"text","content":"fox"}]},
+        "settings":{"model_version":"3.2_image_2_6_fast","output_format":"png","resolution":"1080p",
+            "schedule_mode":"claw_pass","use_trial":true}});
+    let server = Mock::new(|_| {
+        let trial_step = || {
+            Step::json("POST", "/vidu/v1/tasks", json!({"id":"trial"})).check(|request| {
+                let body = request.json();
+                assert_eq!(body["settings"]["use_trial"], true);
+                assert_eq!(body["settings"]["schedule_mode"], "normal");
+            })
+        };
+        vec![
+            trial_step(),
+            get("/vidu/v1/tasks/old", source.clone()),
+            trial_step(),
+            get("/vidu/v1/tasks/old", source),
+            Step::json("POST", "/vidu/v1/tasks", json!({"id":"paid"})).check(|request| {
+                assert!(request.json()["settings"].get("use_trial").is_none());
+            }),
+        ]
+    });
+    let base = [
+        "task", "submit", "--type", "text2image", "--model-version", "3.2_image_2_6_fast",
+        "--prompt", "fox", "--use-trial",
+    ];
+    for options in [&["--resolution", "2k"][..], &["--schedule-mode", "claw_pass"][..]] {
+        let mut args = base.to_vec();
+        args.extend_from_slice(options);
+        let result = envelope(&server.run(&args), false);
+        assert!(result["error"]["message"].as_str().unwrap().contains("trials require"));
+    }
+    envelope(&server.run(&base), true);
+    envelope(&server.run(&["task", "rerun", "old", "--use-trial"]), true);
+    envelope(&server.run(&["task", "rerun", "old"]), true);
+    server.finish();
+}
+
+#[test]
+fn image26_rejects_invalid_output_options_before_network_calls() {
+    let server = Mock::new(|_| vec![]);
+    for (model, args, field) in [
+        (
+            "3.2_image_2_6_fast",
+            &["--output-format", "svg", "--sample-count", "2"][..],
+            "sample_count",
+        ),
+        (
+            "3.2_image_2_6_pro",
+            &["--gif-preset", "640x640_16"][..],
+            "gif_preset",
+        ),
+        (
+            "3.2_image_2_6_pro",
+            &["--schedule-mode", "nopeak"][..],
+            "nopeak",
+        ),
+        (
+            "3.2_image_2_5_fast",
+            &["--output-format", "gif"][..],
+            "Image 2.6",
+        ),
+    ] {
+        let mut command = vec![
+            "task",
+            "cost",
+            "--type",
+            "text2image",
+            "--model-version",
+            model,
+        ];
+        command.extend_from_slice(args);
+        let result = envelope(&server.run(&command), false);
+        assert!(
+            result["error"]["message"].as_str().unwrap().contains(field),
+            "{result}"
+        );
+    }
+    server.finish();
+}
+
+#[test]
+fn image26_svg_download_uses_the_svg_extension() {
+    let svg = br#"<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"/>"#;
+    let server = Mock::new(|base| {
+        vec![
+            get(
+                "/vidu/v1/tasks/image26",
+                json!({"state":"success","type":"text2image",
+                "creations":[{"id":"1","uri":format!("{base}/blob/artwork")}]}),
+            ),
+            Step::json("GET", "/blob/artwork", json!({})).raw("image/svg+xml; charset=UTF-8", svg),
+        ]
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let data = envelope(
+        &server.run(&[
+            "task",
+            "get",
+            "image26",
+            "--output",
+            dir.path().to_str().unwrap(),
+        ]),
+        true,
+    );
+    let path = data["downloaded_files"][0].as_str().unwrap();
+    assert!(path.ends_with(".svg"));
+    assert_eq!(std::fs::read(path).unwrap(), svg);
+    server.finish();
 }
 
 #[test]
@@ -1211,15 +1493,16 @@ fn wan_submit_four_types_and_multimodal_references_use_main_site_task_api() {
 fn local_reference_videos_send_dimensions_to_object_storage_before_submission() {
     // Native MP4 parsing must preserve dimensions without ffprobe/ffmpeg.
     let tool_path = tempfile::tempdir().unwrap();
-    // Five seconds of H.264 video, 864x486, 30fps; valid for all three models.
+    // Five seconds of H.264 video, 864x486, 30fps.
     let fixture = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/reference_864x486_5s.mp4"
     );
-    for (model, needs_image) in [
-        ("viduq2-drama-std", false),
-        ("viduq3.1-drama-std", false),
-        ("3.2_a", true),
+    for (model, needs_image, duration) in [
+        ("viduq2-drama-std", false, "5"),
+        ("viduq3.1-drama-std", false, "5"),
+        ("3.2_a", true, "5"),
+        ("happywan", false, "45"),
     ] {
         let server = Mock::new(|base| {
             vec![
@@ -1253,6 +1536,10 @@ fn local_reference_videos_send_dimensions_to_object_storage_before_submission() 
                     move |request| {
                         let body = request.json();
                         assert_eq!(body["settings"]["model_version"], model);
+                        assert_eq!(
+                            body["settings"]["duration"],
+                            duration.parse::<i64>().unwrap()
+                        );
                         let prompts = body["input"]["prompts"].as_array().unwrap();
                         let reference = prompts
                             .iter()
@@ -1275,7 +1562,7 @@ fn local_reference_videos_send_dimensions_to_object_storage_before_submission() 
             "--video",
             fixture,
             "--duration",
-            "5",
+            duration,
             "--resolution",
             "720p",
             "--aspect-ratio",
@@ -1294,6 +1581,63 @@ fn local_reference_videos_send_dimensions_to_object_storage_before_submission() 
         );
         server.finish();
     }
+}
+
+#[test]
+fn happywan_quote_includes_reference_duration_and_rerun_uses_model_defaults() {
+    let server = Mock::new(|_| {
+        vec![
+            get(
+                "/vidu/v1/tasks/credits",
+                json!({"cost_credits":73,"original_cost_credits":91,"can_submit":true}),
+            )
+            .query(&[
+                ("type", "character2video"),
+                ("settings.model_version", "happywan"),
+                ("settings.duration", "5"),
+                ("settings.resolution", "720p"),
+                ("settings.aspect_ratio", "16:9"),
+                ("settings.sample_count", "1"),
+                ("settings.codec", "h265"),
+                ("settings.schedule_mode", "normal"),
+                ("has_reference_video", "true"),
+                ("reference_video_duration_ms", "2600"),
+            ]),
+            get(
+                "/vidu/v1/tasks/old",
+                json!({"type":"character2video","input":{"prompts":[
+                    {"type":"text","content":"Animate with the audio reference"},
+                    {"type":"audio","name":"voice.wav","content":"ssupload:?id=42"}
+                ]},"settings":{"model_version":"happywan"}}),
+            ),
+            Step::json("POST", "/vidu/v1/tasks", json!({"id":"recreated"})).check(|request| {
+                let body = request.json();
+                assert_eq!(body["settings"]["duration"], 5);
+                assert_eq!(body["settings"]["resolution"], "720p");
+                assert_eq!(body["settings"]["aspect_ratio"], "16:9");
+                assert_eq!(body["settings"]["schedule_mode"], "normal");
+                assert_eq!(body["settings"]["model_version"], "happywan");
+                assert_eq!(body["input"]["prompts"][1]["content"], "ssupload:?id=42");
+            }),
+        ]
+    });
+    let quote = envelope(
+        &server.run(&[
+            "task",
+            "cost",
+            "--type",
+            "character2video",
+            "--model-version",
+            "happywan",
+            "--reference-video-duration-ms",
+            "2600",
+        ]),
+        true,
+    );
+    assert_eq!(quote["cost_credits"], 73);
+    assert_eq!(quote["original_cost_credits"], 91);
+    envelope(&server.run(&["task", "rerun", "old"]), true);
+    server.finish();
 }
 
 #[test]

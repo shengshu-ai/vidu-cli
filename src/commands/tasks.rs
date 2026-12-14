@@ -10,6 +10,43 @@ struct NormalizedTaskSettings {
     aspect_ratio: Option<String>,
 }
 
+#[derive(clap::Args, Default)]
+pub struct ImageOutputOptions {
+    #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(validators::IMAGE26_FORMATS),
+        help = "Image output format. Image 2.6 supports png (default), svg, and gif. Rerun preserves the source format by default.")]
+    output_format: Option<String>,
+    #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(validators::IMAGE26_GIF_PRESETS),
+        help = concat!(
+            "Image 2.6 GIF requests support only 896×896 at 9 frames (896x896_9, default) ",
+            "or 640×640 at 16 frames (640x640_16). Other size and frame count combinations will fail."
+        ))]
+    gif_preset: Option<String>,
+    #[arg(skip)]
+    pub(super) use_trial: bool,
+}
+
+impl ImageOutputOptions {
+    pub fn with_trial(mut self, use_trial: bool) -> Self {
+        self.use_trial = use_trial;
+        self
+    }
+
+    pub(super) fn apply(&self, settings: &mut Value) {
+        if let Some(format) = &self.output_format {
+            settings["output_format"] = json!(format);
+            if format != "gif" {
+                settings.as_object_mut().unwrap().remove("gif_preset");
+            }
+        }
+        if let Some(preset) = &self.gif_preset {
+            settings["gif_preset"] = json!(preset);
+        }
+        if self.use_trial {
+            settings["use_trial"] = json!(true);
+        }
+    }
+}
+
 /// Match the backend's request normalization before shared settings validation.
 /// Used by submit, quote, and rerun so all three send the same effective settings.
 pub(super) fn normalize_generation_settings(task_type: &str, settings: &mut Value) {
@@ -29,9 +66,34 @@ pub(super) fn normalize_generation_settings(task_type: &str, settings: &mut Valu
     }
     if ["text2image", "reference2image"].contains(&task_type) {
         settings.insert("duration".into(), json!(0));
+        if validators::is_image26_model(&model) {
+            if settings
+                .get("output_format")
+                .is_none_or(|value| value == "")
+            {
+                settings.insert("output_format".into(), json!("png"));
+            }
+            if settings.get("resolution").is_none_or(|value| value == "") {
+                settings.insert("resolution".into(), json!("1080p"));
+            }
+            if settings
+                .get("output_format")
+                .is_some_and(|value| value == "gif")
+            {
+                if settings.get("gif_preset").is_none_or(|value| value == "") {
+                    settings.insert(
+                        "gif_preset".into(),
+                        json!(validators::IMAGE26_DEFAULT_GIF_PRESET),
+                    );
+                }
+                settings.insert("resolution".into(), json!("1080p"));
+                settings.insert("aspect_ratio".into(), json!("1:1"));
+            }
+        }
     } else if [
         validators::DRAMA_MODEL_VERSION,
         validators::WAN_MODEL_VERSION,
+        validators::HAPPYWAN_MODEL_VERSION,
     ]
     .contains(&model.as_str())
     {
@@ -89,6 +151,7 @@ fn normalize_task_settings(
     let has_video_defaults = [
         validators::DRAMA_MODEL_VERSION,
         validators::WAN_MODEL_VERSION,
+        validators::HAPPYWAN_MODEL_VERSION,
     ]
     .contains(&model_version);
     let duration = if is_image_type {
@@ -102,6 +165,7 @@ fn normalize_task_settings(
         .or_else(|| {
             has_video_defaults
                 .then_some("720p")
+                .or_else(|| validators::is_image26_model(model_version).then_some("1080p"))
                 .or(legacy_resolution_default)
         })
         .ok_or_else(|| "resolution is required for this model".to_string())?
@@ -138,6 +202,7 @@ fn build_submit_body(
     movement_amplitude: &str,
     schedule_mode: Option<&str>,
     with_audio: Option<bool>,
+    image_output: &ImageOutputOptions,
 ) -> Value {
     let mut body = json!({
         "type": task_type,
@@ -171,34 +236,14 @@ fn build_submit_body(
     if movement_amplitude != "auto" {
         body["settings"]["movement_amplitude"] = json!(movement_amplitude);
     }
+    image_output.apply(&mut body["settings"]);
     normalize_generation_settings(task_type, &mut body["settings"]);
     body
 }
 
-fn build_credit_query_params(
-    task_type: &str,
-    model_version: &str,
-    settings: &NormalizedTaskSettings,
-    transition: Option<&str>,
-    sample_count: i64,
-    codec: &str,
-    schedule_mode: &str,
-) -> std::collections::HashMap<String, String> {
-    let body = build_submit_body(
-        task_type,
-        Vec::new(),
-        settings.duration,
-        model_version,
-        settings.aspect_ratio.as_deref(),
-        transition,
-        &settings.resolution,
-        sample_count,
-        codec,
-        "auto",
-        Some(schedule_mode),
-        None,
-    );
-    let mut params = std::collections::HashMap::from([("type".into(), task_type.into())]);
+fn build_credit_query_params(body: &Value) -> std::collections::HashMap<String, String> {
+    let mut params =
+        std::collections::HashMap::from([("type".into(), body["type"].as_str().unwrap().into())]);
     for (key, value) in body["settings"].as_object().unwrap() {
         let value = value
             .as_str()
@@ -325,8 +370,13 @@ fn prepare_generation_image_input(
     .contains(&model_version)
     {
         validators::validate_seedance_image_file(path)?;
-    } else if model_version == validators::WAN_MODEL_VERSION {
-        let error = validators::validate_wan_image_file(path);
+    } else if [
+        validators::WAN_MODEL_VERSION,
+        validators::HAPPYWAN_MODEL_VERSION,
+    ]
+    .contains(&model_version)
+    {
+        let error = validators::validate_wan_image_file(path, model_version);
         if !error.is_empty() {
             return Err(error);
         }
@@ -345,7 +395,7 @@ fn validate_prepared_generation_image(
         if !["image/jpeg", "image/png", "image/bmp", "image/webp"].contains(&image.mime.as_str()) {
             return Err("Wan 3 reference images must be JPEG, PNG, BMP, or WebP".into());
         }
-        validators::validate_wan_media_dimensions(image.width, image.height, 8000)?;
+        validators::validate_wan_media_dimensions(image.width, image.height, 8000, "Wan 3")?;
     } else if [
         validators::SEEDANCE_2_0_MODEL_VERSION,
         validators::DRAMA_MODEL_VERSION,
@@ -396,9 +446,12 @@ fn reference_audio_durations(
                 client::fail("client_error", &err, None, None, None);
             }
             let duration = read_audio_duration_f64(audio);
-            // Files.GetUploadMetadata rounds each upload's duration before the
-            // generation validator checks per-file and aggregate limits.
-            total += duration.round();
+            // HappyWan uses millisecond metadata. Legacy checks use rounded seconds.
+            total += if model_version == validators::HAPPYWAN_MODEL_VERSION {
+                (duration * 1000.0).round() / 1000.0
+            } else {
+                duration.round()
+            };
             if let Err(err) = validate_reference_audio_duration(
                 model_version,
                 duration,
@@ -418,6 +471,9 @@ fn validate_reference_audio_duration(
     total_duration: f64,
     _has_reference_video: bool,
 ) -> Result<(), String> {
+    if model_version == validators::HAPPYWAN_MODEL_VERSION {
+        return validate_happywan_reference_duration("audio", duration, total_duration);
+    }
     let duration = duration.round();
     let range = match model_version {
         "3.4" => Some((1.0, 16.0)),
@@ -460,6 +516,16 @@ fn validate_local_reference_video_durations(
     model_version: &str,
     durations: &[f64],
 ) -> Result<(), String> {
+    if model_version == validators::HAPPYWAN_MODEL_VERSION {
+        let total_ms: f64 = durations
+            .iter()
+            .map(|duration| (duration * 1000.0).round())
+            .sum();
+        for &duration in durations {
+            validate_happywan_reference_duration("video", duration, total_ms / 1000.0)?;
+        }
+        return Ok(());
+    }
     if ![
         validators::SEEDANCE_2_0_MODEL_VERSION,
         validators::DRAMA_MODEL_VERSION,
@@ -510,6 +576,26 @@ fn validate_local_reference_video_durations(
     Ok(())
 }
 
+fn validate_happywan_reference_duration(
+    kind: &str,
+    duration: f64,
+    total: f64,
+) -> Result<(), String> {
+    let min = validators::HAPPYWAN_MIN_DURATION;
+    let max = validators::HAPPYWAN_MAX_DURATION;
+    if !((min * 1000) as f64..=(max * 1000) as f64).contains(&(duration * 1000.0).round()) {
+        return Err(format!(
+            "HappyWan reference {kind} duration must be {min}–{max}s"
+        ));
+    }
+    if (total * 1000.0).round() > (max * 1000) as f64 {
+        return Err(format!(
+            "HappyWan total reference {kind} duration must not exceed {max}s"
+        ));
+    }
+    Ok(())
+}
+
 fn inspect_reference_videos(
     task_type: &str,
     model_version: &str,
@@ -520,6 +606,11 @@ fn inspect_reference_videos(
     if !video_error.is_empty() {
         client::fail("client_error", &video_error, None, None, None);
     }
+    let is_wan_model = [
+        validators::WAN_MODEL_VERSION,
+        validators::HAPPYWAN_MODEL_VERSION,
+    ]
+    .contains(&model_version);
 
     let durations: Vec<Option<f64>> = videos
         .iter()
@@ -532,8 +623,8 @@ fn inspect_reference_videos(
                 client::fail("client_error", "HTTP/HTTPS URLs are not supported for video input. Use a local file path or ssupload:?id=...", None, None, None);
             }
 
-            let err = if model_version == validators::WAN_MODEL_VERSION {
-                validators::validate_wan_video_file(video_input)
+            let err = if is_wan_model {
+                validators::validate_wan_video_file(video_input, model_version)
             } else if [validators::SEEDANCE_2_0_MODEL_VERSION, validators::DRAMA_MODEL_VERSION].contains(&model_version) {
                 validators::validate_seedance_video_file(video_input)
             } else {
@@ -562,14 +653,21 @@ fn inspect_reference_videos(
                     client::fail("client_error", &format!("Seedance 2.0 video dimensions {w}x{h} require 407696-8847360 pixels"), None, None, None);
                 }
             }
-            if model_version == validators::WAN_MODEL_VERSION {
+            if is_wan_model {
                 let (w, h) = metadata.dimensions.unwrap_or_else(|| client::fail(
                     "client_error", &format_local_video_dimensions_error(video_input), None, None, None));
-                if let Err(error) = validators::validate_wan_video_dimensions(w, h) {
+                let dimensions = if model_version == validators::HAPPYWAN_MODEL_VERSION {
+                    validators::validate_wan_media_dimensions(w, h, 4096, "HappyWan")
+                } else {
+                    validators::validate_wan_video_dimensions(w, h)
+                };
+                if let Err(error) = dimensions {
                     client::fail("client_error", &error, None, None, None);
                 }
             }
-            if metadata.duration.is_none() && [validators::SEEDANCE_2_0_MODEL_VERSION, validators::DRAMA_MODEL_VERSION, validators::WAN_MODEL_VERSION].contains(&model_version) {
+            if metadata.duration.is_none()
+                && (is_wan_model || [validators::SEEDANCE_2_0_MODEL_VERSION, validators::DRAMA_MODEL_VERSION].contains(&model_version))
+            {
                 client::fail("client_error", &format_local_video_duration_error(video_input), None, None, None);
             }
             metadata.duration
@@ -619,7 +717,9 @@ pub fn submit(
     schedule_mode: Option<&str>,
     with_audio: Option<bool>,
     nopeak_accelerated: Option<bool>,
+    image_output: &ImageOutputOptions,
 ) -> Value {
+    let schedule_mode = schedule_mode.or(image_output.use_trial.then_some("normal"));
     validators::validate_output_audio(task_type, with_audio)
         .unwrap_or_else(|err| client::fail("client_error", &err, None, None, None));
     let prompt = resolve_prompt_inputs(prompt, prompt_path).unwrap_or_else(|| {
@@ -661,6 +761,7 @@ pub fn submit(
         movement_amplitude,
         preferred_schedule.as_deref(),
         with_audio,
+        image_output,
     );
     let preflight_error = validators::validate_task_body(&preflight_body);
     if !preflight_error.is_empty() {
@@ -778,6 +879,7 @@ pub fn submit(
         movement_amplitude,
         Some(&schedule_mode),
         with_audio,
+        image_output,
     );
 
     let err = validators::validate_task_body(&body);
@@ -902,6 +1004,12 @@ pub fn task_result(task_id: &str, data: &Value, output: Option<&str>, details: b
                                 None,
                             );
                         }
+                        let is_svg = resp
+                            .headers()
+                            .get(reqwest::header::CONTENT_TYPE)
+                            .and_then(|value| value.to_str().ok())
+                            .and_then(|value| value.split(';').next())
+                            .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("image/svg+xml"));
                         let bytes = resp.bytes().unwrap_or_else(|e| {
                             client::fail(
                                 "client_error",
@@ -922,7 +1030,11 @@ pub fn task_result(task_id: &str, data: &Value, output: Option<&str>, details: b
                         let filepath = match filename {
                             Some(filename) => output_target.path_for_name(&filename),
                             None => {
-                                let ext = ext_from_bytes(&bytes);
+                                let ext = if is_svg {
+                                    "svg"
+                                } else {
+                                    ext_from_bytes(&bytes)
+                                };
                                 output_target.path_for(task_id, file_index, ext)
                             }
                         };
@@ -2151,7 +2263,19 @@ pub fn query_credits(
     schedule_mode: Option<&str>,
     with_audio: Option<bool>,
     nopeak_accelerated: Option<bool>,
+    reference_video_duration_ms: Option<i64>,
+    image_output: &ImageOutputOptions,
 ) {
+    if reference_video_duration_ms.is_some() && model_version != validators::HAPPYWAN_MODEL_VERSION
+    {
+        client::fail(
+            "client_error",
+            "--reference-video-duration-ms is only supported for HappyWan quotes",
+            None,
+            None,
+            None,
+        );
+    }
     validators::validate_output_audio(task_type, with_audio)
         .unwrap_or_else(|err| client::fail("client_error", &err, None, None, None));
     let settings = normalize_task_settings(
@@ -2166,7 +2290,7 @@ pub fn query_credits(
     let preferred_schedule =
         validators::preferred_schedule_mode(Some(model_version), schedule_mode)
             .unwrap_or_else(|err| client::fail("client_error", &err, None, None, None));
-    let quote_body = build_submit_body(
+    let mut quote_body = build_submit_body(
         task_type,
         Vec::new(),
         settings.duration,
@@ -2179,23 +2303,21 @@ pub fn query_credits(
         "auto",
         preferred_schedule.as_deref(),
         with_audio,
+        image_output,
     );
     let err = validators::validate_generation_settings(task_type, &quote_body["settings"]);
     if !err.is_empty() {
         client::fail("client_error", &err, None, None, None);
     }
     let schedule_mode = resolve_schedule_mode(schedule_mode, Some(model_version));
-    let mut params = build_credit_query_params(
-        task_type,
-        model_version,
-        &settings,
-        transition,
-        sample_count,
-        codec,
-        &schedule_mode,
-    );
-    if let Some(with_audio) = with_audio {
-        params.insert("settings.with_audio".to_string(), with_audio.to_string());
+    quote_body["settings"]["schedule_mode"] = json!(schedule_mode);
+    let mut params = build_credit_query_params(&quote_body);
+    if let Some(duration_ms) = reference_video_duration_ms {
+        params.insert(
+            "reference_video_duration_ms".into(),
+            duration_ms.to_string(),
+        );
+        params.insert("has_reference_video".into(), "true".into());
     }
 
     super::task_ops::apply_nopeak_quote_mode(&mut params, nopeak_accelerated);
@@ -2473,15 +2595,6 @@ mod tests {
 
     #[test]
     fn q4_submit_and_quote_preserve_transition_for_backend_policy() {
-        let settings = normalize_task_settings(
-            "character2video",
-            "3.4",
-            Some(5),
-            Some("720p"),
-            Some("16:9"),
-            None,
-        )
-        .unwrap();
         let body = build_submit_body(
             "character2video",
             vec![],
@@ -2495,18 +2608,11 @@ mod tests {
             "auto",
             Some("normal"),
             None,
+            &ImageOutputOptions::default(),
         );
         assert_eq!(body["settings"]["transition"], "pro");
         assert_eq!(body["settings"]["sample_count"], 1);
-        let params = build_credit_query_params(
-            "character2video",
-            "3.4",
-            &settings,
-            Some("pro"),
-            0,
-            "h264",
-            "normal",
-        );
+        let params = build_credit_query_params(&body);
         assert_eq!(params["settings.transition"], "pro");
         assert_eq!(params["settings.sample_count"], "1");
         // Quotes validate settings alone; reference media are unnecessary.
@@ -2538,6 +2644,7 @@ mod tests {
                 "auto",
                 Some("normal"),
                 None,
+                &ImageOutputOptions::default(),
             );
             assert_eq!(validators::validate_task_body(&body).is_empty(), valid);
         }
@@ -2556,6 +2663,7 @@ mod tests {
             "auto",
             Some("normal"),
             None,
+            &ImageOutputOptions::default(),
         );
         assert!(!validators::validate_task_body(&body).is_empty());
         assert!(generation_preflight_prompts("scene", &[], &["broken".into()], &[], &[]).is_err());
@@ -2854,20 +2962,13 @@ mod tests {
             "auto",
             Some("normal"),
             None,
+            &ImageOutputOptions::default(),
         );
         assert_eq!(body["settings"]["duration"], 5);
         assert_eq!(body["settings"]["resolution"], "720p");
         assert_eq!(body["settings"]["aspect_ratio"], "16:9");
 
-        let params = build_credit_query_params(
-            "text2video",
-            validators::DRAMA_MODEL_VERSION,
-            &cost,
-            None,
-            1,
-            "h264",
-            "normal",
-        );
+        let params = build_credit_query_params(&body);
         assert_eq!(params["settings.duration"], "5");
         assert_eq!(params["settings.resolution"], "720p");
         assert_eq!(params["settings.aspect_ratio"], "16:9");
@@ -2896,6 +2997,7 @@ mod tests {
             "auto",
             Some("normal"),
             None,
+            &ImageOutputOptions::default(),
         );
 
         assert_eq!(body["input"]["prompts"].as_array().unwrap().len(), 2);
@@ -3005,6 +3107,17 @@ mod tests {
         assert_eq!(cost.duration, 5);
         assert_eq!(cost.resolution, "1080p");
         assert_eq!(cost.aspect_ratio, None);
+    }
+
+    #[test]
+    fn happywan_checks_millisecond_reference_duration_boundaries() {
+        let model = validators::HAPPYWAN_MODEL_VERSION;
+        assert!(validate_local_reference_video_durations(model, &[2.001, 42.999]).is_ok());
+        assert!(validate_local_reference_video_durations(model, &[2.001, 43.0]).is_err());
+        assert!(validate_local_reference_video_durations(model, &[1.999]).is_err());
+        assert!(validate_reference_audio_duration(model, 2.0, 45.0, true).is_ok());
+        assert!(validate_reference_audio_duration(model, 1.999, 42.0, false).is_err());
+        assert!(validate_reference_audio_duration(model, 2.0, 45.001, false).is_err());
     }
 
     #[test]
