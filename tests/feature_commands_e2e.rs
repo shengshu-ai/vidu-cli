@@ -2327,6 +2327,213 @@ fn element_create_uses_one_step_material_contract_and_preserves_image_order() {
     server.finish();
 }
 
+fn product_tags() -> Step {
+    get(
+        "/vidu/v1/material/elements/tags",
+        json!({"tags":[
+            {"id":"1","code":"element.role"},{"id":"7","code":"element.product"}
+        ]}),
+    )
+    .query(&[("parent_id", "0")])
+}
+
+#[test]
+fn element_create_checks_the_numeric_category_for_product_features() {
+    let server = Mock::new(|_| {
+        vec![
+            product_tags(),
+            Step::json(
+                "POST",
+                "/vidu/v1/material/elements/create",
+                json!({"id":"42","version":"1"}),
+            )
+            .check(|r| {
+                let body = r.json();
+                assert_eq!(body["tag_ids"], json!(["7"]));
+                assert_eq!(body["components"].as_array().unwrap().len(), 4);
+            }),
+            product_tags(),
+            product_tags(),
+            product_tags(),
+        ]
+    });
+    let create = |tag: &str, count: usize, brief: bool| {
+        let mut args = vec!["element", "create", "--name", "Cup", "--tag", tag];
+        for id in ["11", "12", "13", "14"].into_iter().take(count) {
+            args.extend(["--asset-id", id]);
+        }
+        if brief {
+            args.extend(["--brief", "{}"]);
+        }
+        server.run(&args)
+    };
+    envelope(&create("7", 4, false), true);
+    envelope(&create("1", 4, false), false);
+    envelope(&create("1", 4, true), false);
+    envelope(&create("1", 1, true), false);
+    server.finish();
+}
+
+#[test]
+fn element_update_rejects_media_or_brief_lost_on_category_change() {
+    for (kind, tag, flag, input) in [
+        ("element.role", "product", "--asset-id", "12"),
+        ("element.role", "7", "--asset-id", "12"),
+        ("element.product", "1", "--asset-id", "12"),
+        ("element.product", "1", "--brief", "{}"),
+        ("", "1", "--asset-id", "12"),
+    ] {
+        let server = Mock::new(|_| {
+            vec![
+                product_tags(),
+                get(
+                    "/vidu/v1/material/elements/detail/42",
+                    json!({"element":{
+                        "edition":2,"version":"5","element_kind":kind,"modality":"image",
+                        "name":"Cup","recaption":{},"tag_ids":[if kind == "element.role" {"1"} else {"7"}]
+                    }}),
+                ),
+            ]
+        });
+        let args = ["element", "update", "42", "--tag", tag, flag, input];
+        let result = envelope(&server.run(&args), false);
+        assert!(result["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("separately"));
+        server.finish();
+    }
+}
+
+#[test]
+fn element_create_passes_the_brief_through_without_interpreting_its_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("product.json");
+    let brief = json!({
+        "source":{"url":"https://example.org/item?q=1","language":"en","crawled_at":null},
+        "product_name":"Original product title", "brand_name":null, "sales_count":null,
+        "original_price":{"amount":null,"currency":null,"unit":null},
+        "sale_price":{"amount":19,"currency":"USD","unit":"piece"},
+        "selling_point_facts":[{"text":"Foldable","category":"design","source_paths":["product.specs[0]"]}],
+        "target_audiences":[], "positive_reviews":[], "other_offers":[],
+        "product_images":[{"url":"https://example.org/image","path":"/not/a/local/file"}],
+        "product_videos":[{"url":"https://example.org/video.m3u8","creator":"Store"}],
+        "extra":{"available":false}
+    });
+    std::fs::write(&path, brief.to_string()).unwrap();
+    let server = Mock::new(|_| {
+        let components: Vec<_> = (1..=20).map(|id| json!({
+            "type":if id == 1 {"main"} else {"auxiliary"}, "content_type":"image","asset_id":id.to_string()
+        })).collect();
+        vec![
+            product_tags(),
+            Step::json(
+                "POST",
+                "/vidu/v1/material/elements/create",
+                json!({"id":"42","version":"5"}),
+            )
+            .body(json!({"name":"Pack","modality":"image","tag_ids":["7"],
+                    "components":components,"extension":{"brief":brief}})),
+        ]
+    });
+    let ids: Vec<_> = (1..=20).map(|id| id.to_string()).collect();
+    let mut args = vec!["element", "create", "--tag", "product", "--name", "Pack"];
+    args.extend(["--brief", path.to_str().unwrap()]);
+    for id in &ids {
+        args.extend(["--asset-id", id]);
+    }
+    envelope(&server.run(&args), true);
+    server.finish();
+}
+
+#[test]
+fn element_update_brief_preserves_missing_fields_and_never_renames_or_uploads() {
+    let current = json!({"element":{
+        "id":"42","edition":2,"version":"9","element_kind":"element.product","name":"Pack",
+        "extension":{"brief":{"brand_name":"Store","source":{"url":"https://example.org"},
+            "sale_price":{"amount":100,"currency":"USD","unit":"piece"},
+            "other_offers":[{"amount":1}],"selling_point_facts":[{"text":"Foldable"}]}}
+    }});
+    let server = Mock::new(|_| {
+        vec![
+            get("/vidu/v1/material/elements/detail/42", current.clone()),
+            Step::json(
+                "PUT",
+                "/vidu/v2/material/elements/42",
+                json!({"id":"42","version":"10"}),
+            )
+            .query(&[("mask", "extension")])
+            .body(json!({"id":"42","version":"9","extension":{"brief":{
+                "sale_price":{"amount":99,"currency":"USD","unit":"piece"},
+                "brand_name":null, "other_offers":[], "product_name":"Title"
+            }}})),
+            get("/vidu/v1/material/elements/detail/42", current),
+        ]
+    });
+    let patch = r#"{"sale_price":{"amount":99},"brand_name":null,"other_offers":[],"product_name":"Title"}"#;
+    let args = ["element", "update", "42", "--brief", patch];
+    assert_eq!(envelope(&server.run(&args), true)["version"], "10");
+    let unchanged = r#"{"selling_point_facts":[{"text":"Foldable"}]}"#;
+    let args = ["element", "update", "42", "--brief", unchanged];
+    assert_eq!(envelope(&server.run(&args), true)["version"], "9");
+    server.finish();
+}
+
+#[test]
+fn element_product_image_replacement_removes_omitted_images_and_videos() {
+    let server = Mock::new(|_| {
+        vec![
+            get(
+                "/vidu/v1/material/elements/detail/42",
+                json!({"element":{
+                    "edition":2,"version":"5","element_kind":"element.product","modality":"image",
+                    "components":[{"type":"main","asset_id":"1"},{"type":"auxiliary","asset_id":"3"},
+                        {"type":"product_video","content_type":"video","asset_id":"10"}]
+                }}),
+            ),
+            Step::json(
+                "PUT",
+                "/vidu/v2/material/elements/42",
+                json!({"id":"42","version":"6"}),
+            )
+            .query(&[("mask", "name,components")])
+            .body(json!({"id":"42","version":"5","name":"Bag","components":[
+                {"type":"main","content_type":"image","asset_id":"2"}
+            ]})),
+        ]
+    });
+    let args = [
+        "element",
+        "update",
+        "42",
+        "--name",
+        "Bag",
+        "--asset-id",
+        "2",
+    ];
+    envelope(&server.run(&args), true);
+    server.finish();
+}
+
+#[test]
+fn element_brief_does_not_supply_required_create_arguments() {
+    let server = Mock::new(|_| vec![]);
+    let brief = r#"{"product_name":"Pack","product_images":[{"url":"https://example.org/a"}]}"#;
+    let mut args = vec!["element", "create", "--tag", "product", "--brief", brief];
+    assert!(!server.run(&args).status.success());
+    args.extend(["--name", "Pack"]);
+    assert!(!server.run(&args).status.success());
+    args.extend(["--asset-id", "7"].repeat(21));
+    assert!(!server.run(&args).status.success());
+    for bad in ["[]", "{bad", "missing.json"] {
+        assert!(!server
+            .run(&["element", "update", "42", "--brief", bad])
+            .status
+            .success());
+    }
+    server.finish();
+}
+
 /// Exercise real decoding/upload bytes without external files or credentials.
 fn element_image_fixture() -> (tempfile::TempDir, std::path::PathBuf, Vec<u8>) {
     let directory = tempfile::tempdir().unwrap();
@@ -2347,18 +2554,205 @@ fn element_image_fixture() -> (tempfile::TempDir, std::path::PathBuf, Vec<u8>) {
 }
 
 fn element_upload_steps(base: &str, id: &str, bytes: Vec<u8>) -> Vec<Step> {
+    material_upload_steps(base, id, bytes, "image.png", "image/png")
+}
+
+fn material_upload_steps(
+    base: &str,
+    id: &str,
+    bytes: Vec<u8>,
+    name: &str,
+    mime: &'static str,
+) -> Vec<Step> {
     vec![
         Step::json("POST", "/tools/v1/assets/uploads", json!({"upload_token":id,"put_url":format!("{base}/blob/image"),"headers":{"x-upload-test":"required"}}))
-            .body(json!({"file_name":"image.png","content_type":"image/png","scene":"material"})),
+            .body(json!({"file_name":name,"content_type":mime,"scene":"material"})),
         Step::json("PUT", "/blob/image", json!({})).check(move |request| {
             assert_eq!(request.body, bytes);
-            assert_eq!(request.headers["content-type"], "image/png");
+            assert_eq!(request.headers["content-type"], mime);
             assert_eq!(request.headers["x-upload-test"], "required");
             assert!(!request.headers.contains_key("authorization"));
         }),
         Step::json("PUT", "/tools/v1/assets/uploads/complete", json!({"upload_uri":format!("ssupload:?id={id}")}))
             .body(json!({"upload_token":id,"etag":"test-etag"})),
     ]
+}
+
+#[test]
+fn element_video_create_uploads_product_videos_separately_from_images_and_brief() {
+    let dir = tempfile::tempdir().unwrap();
+    let clip = dir.path().join("cup.mp4");
+    let bytes = b"\0\0\0\x18ftypisom\0\0\0\0isommp42".to_vec();
+    std::fs::write(&clip, &bytes).unwrap();
+    let server = Mock::new(|base| {
+        let mut steps = vec![product_tags()];
+        steps.extend(material_upload_steps(
+            base,
+            "11",
+            bytes,
+            "video.mp4",
+            "video/mp4",
+        ));
+        steps.push(
+            Step::json(
+                "POST",
+                "/vidu/v1/material/elements/create",
+                json!({"id":"42","version":"5"}),
+            )
+            .body(
+                json!({"name":"Cup","tag_ids":["7"],"modality":"image","components":[
+                {"type":"main","content_type":"image","asset_id":"8"},
+                {"type":"product_video","content_type":"video","content":"ssupload:?id=11"},
+                {"type":"product_video","content_type":"video","content":"ssupload:?id=12"}
+            ],"extension":{"brief":{"product_videos":[]}}}),
+            ),
+        );
+        steps
+    });
+    let mut args = vec!["element", "create", "--tag", "product", "--name", "Cup"];
+    args.extend(["--asset-id", "8", "--video", clip.to_str().unwrap()]);
+    args.extend([
+        "--video",
+        "ssupload:?id=12",
+        "--brief",
+        r#"{"product_videos":[]}"#,
+    ]);
+    envelope(&server.run(&args), true);
+    server.finish();
+}
+
+#[test]
+fn element_video_update_only_submits_explicit_media() {
+    let old = json!({"element":{"edition":2,"version":"5","element_kind":"element.product","modality":"image",
+        "components":[{"type":"main","asset_id":"7","source_asset_id":"8"},
+            {"type":"auxiliary","asset_id":"11"},{"type":"product_video","content_type":"video","asset_id":"10"}]}});
+    let server = Mock::new(|base| {
+        let mut steps = vec![
+            get("/vidu/v1/material/elements/detail/42", old.clone()),
+            Step::json(
+                "PUT",
+                "/vidu/v2/material/elements/42",
+                json!({"id":"42","version":"6"}),
+            )
+            .query(&[("mask", "components")])
+            .body(json!({"id":"42","version":"5","components":[
+                    {"type":"main","content_type":"image","asset_id":"7"},
+                    {"type":"product_video","content_type":"video","content":"ssupload:?id=12"}]})),
+            get("/vidu/v1/material/elements/detail/42", old),
+            get("/blob/clip.mp4", json!({})).raw("video/mp4", b"clip-bytes"),
+        ];
+        steps.extend(material_upload_steps(
+            base,
+            "13",
+            b"clip-bytes".to_vec(),
+            "video.mp4",
+            "video/mp4",
+        ));
+        steps.push(Step::json("PUT","/vidu/v2/material/elements/42",json!({"id":"42","version":"7"}))
+            .query(&[("mask","name,components")])
+            .body(json!({"id":"42","version":"5","name":"Cup","components":[
+                {"type":"main","content_type":"image","content":"ssupload:?id=9","src_img":"ssupload:?id=9"},
+                {"type":"product_video","content_type":"video","content":"ssupload:?id=13"}]})));
+        steps
+    });
+    let mut args = vec!["element", "update", "42", "--asset-id", "7"];
+    args.extend(["--video", "ssupload:?id=12"]);
+    envelope(&server.run(&args), true);
+    let url = format!("{}/blob/clip.mp4", server.base);
+    let mut args = vec!["element", "update", "42", "--name", "Cup"];
+    args.extend(["--image", "ssupload:?id=9", "--video", &url]);
+    envelope(&server.run(&args), true);
+    server.finish();
+}
+
+#[test]
+fn element_video_requires_a_main_image_on_create_and_update() {
+    let server = Mock::new(|_| vec![]);
+    for mut args in [
+        vec!["element", "create", "--name", "Cup", "--tag", "product"],
+        vec!["element", "update", "42"],
+    ] {
+        args.extend(["--video", "ssupload:?id=12"]);
+        let result = envelope(&server.run(&args), false);
+        assert!(result["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("--image"));
+    }
+    server.finish();
+}
+
+#[test]
+fn element_video_rejects_non_products_before_upload() {
+    let server = Mock::new(|_| {
+        vec![
+            product_tags(),
+            get(
+                "/vidu/v1/material/elements/detail/42",
+                json!({"element":{"edition":2,"modality":"image","element_kind":"element.role"}}),
+            ),
+        ]
+    });
+    for mut args in [
+        vec!["element", "create", "--name", "Cup", "--tag", "1"],
+        vec!["element", "update", "42"],
+    ] {
+        args.extend(["--asset-id", "7", "--video", "ssupload:?id=12"]);
+        let result = envelope(&server.run(&args), false);
+        assert!(result["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("product"));
+    }
+    server.finish();
+}
+
+#[test]
+fn element_replacing_images_after_leaving_product_drops_old_product_videos() {
+    let server = Mock::new(|_| {
+        let details = json!({"element":{"id":"42","edition":2,"element_kind":"element.role",
+            "name":"Cup","modality":"image","recaption":{},"components":[
+                {"type":"main","asset_id":"8"},{"type":"product_video","asset_id":"9"}]}});
+        vec![
+            get("/vidu/v1/material/elements/detail/42", details),
+            Step::json("PUT", "/vidu/v2/material/elements/42", json!({"id":"42"}))
+                .query(&[("mask", "components")])
+                .body(
+                    json!({"id":"42","name":"Cup","modality":"image","recaption":{},
+                    "components":[{"type":"main","content_type":"image","asset_id":"10"}]}),
+                ),
+        ]
+    });
+    envelope(
+        &server.run(&["element", "update", "42", "--asset-id", "10"]),
+        true,
+    );
+    server.finish();
+}
+
+#[test]
+fn element_video_invalid_inputs_fail_before_uploading_images() {
+    let server = Mock::new(|_| vec![]);
+    let (dir, image, _) = element_image_fixture();
+    let clip = dir.path().join("empty.mp4");
+    let file = std::fs::File::create(&clip).unwrap();
+    let mut args = vec!["element", "create", "--name", "Cup", "--tag", "product"];
+    args.extend(["--image", image.to_str().unwrap(), "--video"]);
+    for video in [
+        "",
+        "ssupload:?id=0",
+        "bad.avi",
+        "missing.mp4",
+        clip.to_str().unwrap(),
+    ] {
+        args.push(video);
+        envelope(&server.run(&args), false);
+        args.pop();
+    }
+    file.set_len(50 * 1024 * 1024 + 1).unwrap();
+    args.push(clip.to_str().unwrap());
+    envelope(&server.run(&args), false);
+    server.finish();
 }
 
 #[test]
@@ -2558,9 +2952,7 @@ fn element_invalid_media_metadata_and_modes_never_reach_http() {
         vec!["--image", "ssupload:?id=1", "--description", ""],
         vec!["--image", "ssupload:?id=1", "--name", &long_name],
         vec!["--asset-id", "not-an-id"],
-        vec![
-            "--image", "1", "--image", "2", "--image", "3", "--image", "4",
-        ],
+        ["--image", "1"].repeat(21),
     ] {
         // Keep one name/tag occurrence: clap rejects repeats before command code.
         let mut command = vec!["element", "create"];
@@ -3512,14 +3904,27 @@ fn element_single_tag_and_service_owned_style_reject_invalid_cli_inputs() {
 fn element_update_category_uses_camel_case_mask_and_single_id() {
     for combined in [false, true] {
         let server = Mock::new(|_| {
-            vec![
+            let mut steps = vec![
             get("/vidu/v1/material/elements/detail/42", json!({"element":{"id":"42","name":"original","modality":"image","edition":2,"tag_ids":["1"],"recaption":{"description":"keep","style":"realistic"}}})),
             Step::json("PUT","/vidu/v2/material/elements/42",json!({"id":"42","edition":2,"tag_ids":["9007199254740993"]})).element_update_body(if combined {
                 json!({"mask":"name,recaption,tag_ids,components","element":{"id":"42","name":"renamed","modality":"image","recaption":{"description":"updated","style":"realistic"},"tag_ids":["9007199254740993"],"components":[{"asset_id":"9","content_type":"image","type":"main"}]}})
             } else {
                 json!({"mask":"tag_ids","element":{"id":"42","name":"original","modality":"image","recaption":{"description":"keep","style":"realistic"},"tag_ids":["9007199254740993"]}})
             }),
-        ]
+        ];
+            if combined {
+                steps.insert(
+                    0,
+                    get(
+                        "/vidu/v1/material/elements/tags",
+                        json!({"tags":[
+                            {"id":"9007199254740993","code":"element.role"}
+                        ]}),
+                    )
+                    .query(&[("parent_id", "0")]),
+                );
+            }
+            steps
         });
         let mut args = vec!["element", "update", "42", "--tag", "9007199254740993"];
         if combined {

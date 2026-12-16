@@ -203,9 +203,6 @@ pub(super) fn upload_prepared_image(image: PreparedImage) -> String {
     format!("ssupload:?id={}", upload_id_str)
 }
 
-/// Subject uploads use the platform Assets contract, independently of the old
-/// task Files uploader. Material completion returns an upload URI; subject save
-/// promotes it to an asset with the authenticated ownership and audit context.
 pub(super) fn upload_asset_image(path: &str) -> String {
     let image = prepare_image(path)
         .unwrap_or_else(|error| client::fail("client_error", &error, None, None, None));
@@ -215,14 +212,27 @@ pub(super) fn upload_asset_image(path: &str) -> String {
         "image/webp" => "webp",
         _ => "png",
     };
+    upload_material_asset(
+        &format!("image.{extension}"),
+        image.mime,
+        image.bytes,
+        "put_asset_image",
+    )
+}
+
+/// The subject service promotes the completed upload to an asset when it saves the element.
+pub(super) fn upload_material_asset(
+    name: &str,
+    mime: String,
+    bytes: Vec<u8>,
+    step: &str,
+) -> String {
     let base = client::base_url();
     let data = client::request_json(
         "POST",
         &format!("{base}/tools/v1/assets/uploads"),
         Some("create_asset_upload"),
-        Some(
-            &json!({"file_name":format!("image.{extension}"),"content_type":image.mime,"scene":"material"}),
-        ),
+        Some(&json!({"file_name":name,"content_type":mime,"scene":"material"})),
         None,
     );
     let token = data
@@ -242,8 +252,8 @@ pub(super) fn upload_asset_image(path: &str) -> String {
             Some("create_asset_upload"),
         );
     };
-    let headers = upload_headers(&data, image.mime);
-    let (etag,) = client::put_raw(url, image.bytes, &headers, Some("put_asset_image"));
+    let headers = upload_headers(&data, mime);
+    let (etag,) = client::put_raw(url, bytes, &headers, Some(step));
     let result = client::request_json(
         "PUT",
         &format!("{base}/tools/v1/assets/uploads/complete"),
@@ -255,11 +265,7 @@ pub(super) fn upload_asset_image(path: &str) -> String {
         .get("upload_uri")
         .and_then(serde_json::Value::as_str)
         .unwrap_or("");
-    if uri
-        .strip_prefix("ssupload:?id=")
-        .and_then(|id| id.parse::<i64>().ok())
-        .is_none_or(|id| id <= 0)
-    {
+    if !valid_material_uri(uri) {
         client::fail(
             "parse_error",
             "Material asset completion lacks a valid upload_uri; the upload may have succeeded",
@@ -269,6 +275,12 @@ pub(super) fn upload_asset_image(path: &str) -> String {
         );
     }
     uri.into()
+}
+
+pub(super) fn valid_material_uri(uri: &str) -> bool {
+    uri.strip_prefix("ssupload:?id=")
+        .and_then(|id| id.parse::<i64>().ok())
+        .is_some_and(|id| id > 0)
 }
 
 pub fn ffprobe_available() -> bool {
