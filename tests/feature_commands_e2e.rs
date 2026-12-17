@@ -2424,36 +2424,35 @@ fn element_create_passes_the_brief_through_without_interpreting_its_fields() {
 }
 
 #[test]
-fn element_update_sends_only_submitted_brief_fields_without_renaming_or_uploading() {
+fn element_update_replaces_the_whole_brief_including_unchanged_fields_or_an_empty_object() {
     let current = json!({"element":{
         "id":"42","edition":2,"version":"9","element_kind":"element.product","name":"Pack",
         "extension":{"brief":{"brand_name":"Store","source":{"url":"https://example.org"},
-            "sale_price":{"amount":100,"currency":"USD","unit":"piece"},
-            "other_offers":[{"amount":1}],"selling_point_facts":[{"text":"Foldable"}]}}
+            "sale_price":{"amount":100,"currency":"USD","unit":"piece"}}}
     }});
-    let server = Mock::new(|_| {
-        vec![
-            get("/vidu/v1/material/elements/detail/42", current.clone()),
-            Step::json(
-                "PUT",
-                "/vidu/v2/material/elements/42",
-                json!({"id":"42","version":"10"}),
-            )
-            .query(&[("mask", "extension")])
-            .body(json!({"id":"42","version":"9","extension":{"brief":{
-                "sale_price":{"amount":99},
-                "brand_name":null, "other_offers":[], "product_name":"Title"
-            }}})),
-            get("/vidu/v1/material/elements/detail/42", current),
-        ]
-    });
-    let patch = r#"{"sale_price":{"amount":99},"brand_name":null,"other_offers":[],"product_name":"Title"}"#;
-    let args = ["element", "update", "42", "--brief", patch];
-    assert_eq!(envelope(&server.run(&args), true)["version"], "10");
-    let unchanged = r#"{"selling_point_facts":[{"text":"Foldable"}]}"#;
-    let args = ["element", "update", "42", "--brief", unchanged];
-    assert_eq!(envelope(&server.run(&args), true)["version"], "9");
-    server.finish();
+    for brief in [
+        json!({"brand_name":"Store", "sale_price":{"amount":99}, "other_offers":[],
+            "sales_count":null, "product_name":"Title"}),
+        json!({"brand_name":"Store"}),
+        json!({}),
+    ] {
+        let server = Mock::new(|_| {
+            vec![
+                get("/vidu/v1/material/elements/detail/42", current.clone()),
+                Step::json(
+                    "PUT",
+                    "/vidu/v2/material/elements/42",
+                    json!({"id":"42","version":"10"}),
+                )
+                .query(&[("mask", "extension")])
+                .body(json!({"id":"42","version":"9","extension":{"brief":brief}})),
+            ]
+        });
+        let input = brief.to_string();
+        let args = ["element", "update", "42", "--brief", &input];
+        assert_eq!(envelope(&server.run(&args), true)["version"], "10");
+        server.finish();
+    }
 }
 
 #[test]

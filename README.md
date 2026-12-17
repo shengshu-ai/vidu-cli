@@ -468,15 +468,14 @@ vidu-cli element create --tag "$PRODUCT_TAG_ID" --name "Travel backpack" --image
 vidu-cli element update "$ELEMENT_ID" --asset-id "$IMAGE_ASSET_ID" --video ./new.mp4
 vidu-cli element update "$ELEMENT_ID" --image ./new.jpg
 vidu-cli element update "$ELEMENT_ID" --image ./new.jpg --video ./front.mp4 --video ./side.mp4
-vidu-cli element update "$ELEMENT_ID" --brief '{"sale_price":{"amount":99}}'
-vidu-cli element update "$ELEMENT_ID" --brief '{"brand_name":null,"other_offers":[]}'
+vidu-cli element update "$ELEMENT_ID" --brief ./updated-product.json
 ```
 
 Products accept repeated `--video` flags for local files, HTTP(S) URLs or completed material upload URIs (`ssupload:?id=...`). Uploads support MP4, MOV and WebM up to 50 MiB per file. Creation and media replacement require 1–20 images. Videos do not count toward that limit.
 
 **Supplying media replaces all existing images and videos.** Include every item you want in the result. Passing only images removes existing videos. When supplying video, include images via `--image` or `--asset-id`. Omitting all media flags leaves the media unchanged.
 
-Brief updates send only changed fields. The service merges objects recursively and preserves omitted keys. Use `null` to clear a value. Arrays are replaced in full. Use `--name` to rename a product. The server ignores `product_name` in the Brief. Media metadata in the Brief never triggers uploads or replaces assets.
+**Supplying `--brief` replaces the entire `extension.brief`.** Include all fields you want to keep. Sending only a price removes the previous brand, selling points and other details. Omit `--brief` to keep the current Brief or pass `--brief '{}'` to clear it. Use `--name` to rename a product. The server ignores `product_name` in the Brief. Media metadata in the Brief never triggers uploads or replaces assets.
 
 Generation is an optional discovery condition: `--edition 1` selects first-generation elements and `--edition 2` selects second-generation elements. Usually no selection is needed; omit it to browse without a generation filter. It can be combined with supported keyword/category conditions and pagination.
 

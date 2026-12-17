@@ -172,7 +172,7 @@ pub struct UpdateArgs {
     tag_id: Option<String>,
     #[command(flatten)]
     media: super::element_storage::MediaArgs,
-    /// Product Brief patch as a JSON object or file. Omitted fields are kept.
+    /// Replace the entire product Brief with a JSON object or file. Pass {} to clear it.
     #[arg(long, value_name = "JSON|FILE", value_parser = parse_brief)]
     brief: Option<Map<String, Value>>,
 }
@@ -839,13 +839,9 @@ fn library_update_body(args: &UpdateArgs, current: &Value) -> Result<(Value, Str
         element["tag_ids"] = json!([tag_id]);
         mask.push("tag_ids");
     }
-    if let Some(mut patch) = args.brief.clone() {
-        let saved = &current["extension"]["brief"];
-        patch.retain(|key, value| saved.get(key) != Some(value));
-        if !patch.is_empty() {
-            element["extension"] = json!({"brief":patch});
-            mask.push("extension");
-        }
+    if let Some(brief) = &args.brief {
+        element["extension"] = json!({"brief":brief});
+        mask.push("extension");
     }
     if args.media.has_files() {
         element["components"] = args.media.prepare_components();
@@ -923,9 +919,6 @@ pub fn update(args: &UpdateArgs) -> Value {
     }
     let (element, mask) = library_update_body(args, current)
         .unwrap_or_else(|err| client::fail("api_error", &err, None, None, None));
-    if mask.is_empty() {
-        return subject_output(current.clone());
-    }
     // V2 binds the HTTP body to element; FieldMask remains a query parameter.
     // V1 above retains its whole-request JSON binding.
     let params = HashMap::from([("mask".into(), mask)]);
