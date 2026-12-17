@@ -12,7 +12,7 @@ const MAX_VIDEO_BYTES: u64 = 50 * 1024 * 1024;
 
 #[derive(Args)]
 pub struct MediaArgs {
-    /// Ordered images (1-3, or 1-20 for products). The first is main. Updates replace all media.
+    /// Ordered images (up to 20). The first is main. Updates replace all media.
     #[arg(long = "image", action = clap::ArgAction::Append, conflicts_with = "asset_ids")]
     pub images: Vec<String>,
     /// Existing image asset IDs. Updates replace all media on a second-generation element.
@@ -25,7 +25,7 @@ pub struct MediaArgs {
 }
 
 impl MediaArgs {
-    pub fn image_count(&self) -> usize {
+    fn image_count(&self) -> usize {
         self.images.len() + self.asset_ids.len()
     }
 

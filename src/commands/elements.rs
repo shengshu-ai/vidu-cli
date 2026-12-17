@@ -3,8 +3,6 @@ use clap::builder::TypedValueParser;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 
-const PRODUCT_KIND: &str = "element.product";
-
 pub fn check(name: &str) {
     let base = client::base_url();
     let mut params = HashMap::new();
@@ -131,19 +129,6 @@ fn parse_brief(input: &str) -> Result<Map<String, Value>, String> {
     serde_json::from_str(json).map_err(|e| format!("Expected a Brief JSON object: {e}"))
 }
 
-// Material merges top-level fields only. Keep omitted keys inside submitted objects.
-fn preserve_omitted(patch: &mut Value, saved: &Value) {
-    if let (Value::Object(patch), Value::Object(saved)) = (patch, saved) {
-        for (key, value) in saved {
-            if let Some(edit) = patch.get_mut(key) {
-                preserve_omitted(edit, value);
-            } else {
-                patch.insert(key.clone(), value.clone());
-            }
-        }
-    }
-}
-
 /// The gateway fixes ownership to the authenticated user. Keep the existing
 /// --type/--modality spellings without allowing preset ownership writes.
 #[derive(clap::Args)]
@@ -156,7 +141,7 @@ pub struct CreateArgs {
     elem_type: String,
     #[command(flatten)]
     media: super::element_storage::MediaArgs,
-    /// Category ID from `element tags`, or `product`.
+    /// One taxonomy ID from `element tags`.
     #[arg(long = "tag", value_name = "TAG_ID")]
     tag_id: String,
     /// Optional description.
@@ -182,7 +167,7 @@ pub struct UpdateArgs {
     /// Replace description; first-generation edits preserve the existing style.
     #[arg(long)]
     recaption: Option<String>,
-    /// Replace the second-generation category with an ID or `product`.
+    /// Replace the single second-generation platform category with an ID from element tags.
     #[arg(long = "tag", value_name = "TAG_ID")]
     tag_id: Option<String>,
     #[command(flatten)]
@@ -225,67 +210,15 @@ fn require_valid(result: Result<(), String>) {
 
 /// Ask the service for first-level tags; hierarchy, visibility and ordering are
 /// business rules owned by the server. The CLI only projects display fields.
-fn root_tags() -> Value {
+pub fn tags() -> Value {
     let params = HashMap::from([("parent_id".into(), "0".into())]);
-    client::request_json(
+    let data = client::request_json(
         "GET",
         &format!("{}/vidu/v1/material/elements/tags", client::base_url()),
         None,
         None,
         Some(&params),
-    )
-}
-
-/// Only fetch the product ID when resolving the alias or checking category-specific options.
-fn resolve_tag(tag: &str, check_product: bool) -> (String, Option<String>) {
-    if tag != "product" {
-        require_valid(validate_tag_id(Some(tag)));
-        if !check_product {
-            return (tag.to_owned(), None);
-        }
-    }
-    let data = root_tags();
-    let product_id = data["tags"]
-        .as_array()
-        .and_then(|tags| tags.iter().find(|t| t["code"] == PRODUCT_KIND))
-        .map(|tag| extract_string_id(tag, "id"))
-        .filter(|id| validate_tag_id(Some(id)).is_ok());
-    let id = if tag == "product" {
-        product_id.clone().unwrap_or_else(|| {
-            client::fail(
-                "api_error",
-                "Product category unavailable",
-                None,
-                None,
-                None,
-            )
-        })
-    } else {
-        tag.to_owned()
-    };
-    (id, product_id)
-}
-
-fn validate_non_product(
-    media: &super::element_storage::MediaArgs,
-    brief: bool,
-) -> Result<(), String> {
-    if media.image_count() > 3 {
-        return Err(
-            "Must provide 1-3 images or platform asset IDs for a non-product element".into(),
-        );
-    }
-    if !media.videos.is_empty() {
-        return Err("--video requires the product category".into());
-    }
-    if brief {
-        return Err("--brief requires the product category".into());
-    }
-    Ok(())
-}
-
-pub fn tags() -> Value {
-    let data = root_tags();
+    );
     let nodes = match data.get("tags") {
         None | Some(Value::Null) if data.is_object() => &[][..],
         Some(Value::Array(nodes)) => nodes.as_slice(),
@@ -320,17 +253,13 @@ pub fn create(args: &CreateArgs) {
         Some(&args.name),
         args.description.as_deref(),
     ));
+    require_valid(validate_tag_id(Some(&args.tag_id)));
     require_valid(args.media.validate());
-    let non_product_check = validate_non_product(&args.media, args.brief.is_some());
-    let (tag_id, product_id) = resolve_tag(&args.tag_id, non_product_check.is_err());
-    if product_id.as_ref() != Some(&tag_id) {
-        require_valid(non_product_check);
-    }
 
     let components = args.media.prepare_components();
     let mut body = json!({
         "name": args.name, "modality": args.modality,
-        "tag_ids": [tag_id], "components": components
+        "tag_ids": [&args.tag_id], "components": components
     });
     if let Some(brief) = &args.brief {
         body["extension"] = json!({"brief":brief});
@@ -873,19 +802,13 @@ fn update_legacy_labels(
 
 /// Build the V2 field mask without replaying unchanged component URLs. Metadata
 /// edits never register assets or re-upload a subject's existing files.
-fn library_update_body(
-    args: &UpdateArgs,
-    current: &Value,
-    tag_id: Option<&str>,
-    product: bool,
-) -> Result<(Value, String), String> {
+fn library_update_body(args: &UpdateArgs, current: &Value) -> Result<(Value, String), String> {
     let mut element = json!({"id":args.element_id});
-    if product {
+    if current["element_kind"] == "element.product" {
         let version = extract_string_id(current, "version");
-        if version.parse::<i64>().map_or(true, |v| v <= 0) {
-            return Err("Missing valid product version in detail response".into());
+        if version.parse::<i64>().is_ok_and(|v| v > 0) {
+            element["version"] = json!(version);
         }
-        element["version"] = json!(version);
     } else {
         // Non-product edits still need the current metadata as audit context.
         let name = args
@@ -912,16 +835,13 @@ fn library_update_body(
         element["recaption"]["description"] = json!(description);
         mask.push("recaption");
     }
-    if let Some(tag_id) = tag_id {
+    if let Some(tag_id) = &args.tag_id {
         element["tag_ids"] = json!([tag_id]);
         mask.push("tag_ids");
     }
     if let Some(mut patch) = args.brief.clone() {
         let saved = &current["extension"]["brief"];
-        patch.retain(|key, value| {
-            preserve_omitted(value, &saved[key]);
-            saved.get(key) != Some(value)
-        });
+        patch.retain(|key, value| saved.get(key) != Some(value));
         if !patch.is_empty() {
             element["extension"] = json!({"brief":patch});
             mask.push("extension");
@@ -960,12 +880,9 @@ pub fn update(args: &UpdateArgs) -> Value {
         require_valid(args.media.validate());
     }
     let edits_content = replace_media || args.brief.is_some();
-    let tag = args
-        .tag_id
-        .as_deref()
-        .map(|tag| resolve_tag(tag, edits_content));
+    require_valid(validate_tag_id(args.tag_id.as_deref()));
     let edits_labels = !args.labels.is_empty() || args.clear_labels;
-    if edits_labels || (!edits_content && tag.is_none()) {
+    if edits_labels || (!edits_content && args.tag_id.is_none()) {
         require_valid(validate_update_args(
             args.name.as_deref(),
             &args.labels,
@@ -982,7 +899,7 @@ pub fn update(args: &UpdateArgs) -> Value {
     if edition == 1 {
         // First-generation editing stays metadata-only until the legacy image
         // preprocessing chain has reliable concurrency and failure handling.
-        if tag.is_some() || edits_content {
+        if args.tag_id.is_some() || edits_content {
             invalid("--image, --video, --tag, --brief and --asset-id updates require a second-generation element");
         }
         return update_legacy_labels(
@@ -1001,23 +918,10 @@ pub fn update(args: &UpdateArgs) -> Value {
         invalid("Second-generation elements do not support --label or --clear-labels");
     }
     let current = &detail["element"];
-    let tag_id = tag.as_ref().map(|(id, _)| id.as_str());
-    let product_id = tag.as_ref().and_then(|(_, id)| id.as_deref());
-    let product = match current["element_kind"].as_str() {
-        None | Some("") => product_id.is_some_and(|id| current["tag_ids"][0] == id),
-        Some(kind) => kind == PRODUCT_KIND,
-    };
-    // Material drops component edits when switching into or out of the product category.
-    if edits_content && tag_id.is_some() && (tag_id == product_id) != product {
-        invalid("Save the product category change separately from media or Brief edits");
-    }
-    if !product {
-        require_valid(validate_non_product(&args.media, args.brief.is_some()));
-    }
     if replace_media && current["modality"] != "image" {
         invalid("Media replacement requires an image element");
     }
-    let (element, mask) = library_update_body(args, current, tag_id, product)
+    let (element, mask) = library_update_body(args, current)
         .unwrap_or_else(|err| client::fail("api_error", &err, None, None, None));
     if mask.is_empty() {
         return subject_output(current.clone());

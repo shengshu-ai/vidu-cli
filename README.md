@@ -448,7 +448,7 @@ vidu-cli quota records --page 0 --pagesz 20
 
 Manage personal, official, and community elements. These commands are available to all users without an environment switch.
 
-`element create` creates a second-generation image element. Use `--tag` with a category ID or `product`. Supply 1–3 images for regular elements or 1–20 for products. Use local files or HTTP image URLs, or pass existing platform asset IDs separately. The first image is the main image. The service generates a missing description for regular elements.
+`element create` creates a second-generation image element. Pass a numeric category ID from `element tags` to `--tag`. The CLI accepts 1–20 images. The service validates the media for the selected category. Use local files or HTTP image URLs, or pass existing platform asset IDs separately. The first image is the main image. The service generates a missing description for regular elements.
 
 ```bash
 vidu-cli element tags
@@ -461,10 +461,10 @@ vidu-cli element update "$ELEMENT_ID" --tag "$TAG_ID"
 
 **Products**
 
-Supply `--name` and the images separately. Both `--tag product` and the numeric product category ID support 1–20 images. Pass a JSON object or file path to `--brief` to set `extension.brief`. When switching into or out of the product category, save the category change before editing media or the Brief.
+Use the numeric product category ID for `$PRODUCT_TAG_ID`. Supply `--name` and the images separately. Pass a JSON object or file path to `--brief` to set `extension.brief`.
 
 ```bash
-vidu-cli element create --tag product --name "Travel backpack" --image ./front.jpg --video ./demo.mp4 --brief ./product.json
+vidu-cli element create --tag "$PRODUCT_TAG_ID" --name "Travel backpack" --image ./front.jpg --video ./demo.mp4 --brief ./product.json
 vidu-cli element update "$ELEMENT_ID" --asset-id "$IMAGE_ASSET_ID" --video ./new.mp4
 vidu-cli element update "$ELEMENT_ID" --image ./new.jpg
 vidu-cli element update "$ELEMENT_ID" --image ./new.jpg --video ./front.mp4 --video ./side.mp4
@@ -476,7 +476,7 @@ Products accept repeated `--video` flags for local files, HTTP(S) URLs or comple
 
 **Supplying media replaces all existing images and videos.** Include every item you want in the result. Passing only images removes existing videos. When supplying video, include images via `--image` or `--asset-id`. Omitting all media flags leaves the media unchanged.
 
-Brief updates send only changed fields. Objects merge recursively, omitted keys are preserved, `null` clears a value and arrays are replaced in full. Use `--name` to rename a product. The server ignores `product_name` in the Brief. Media metadata in the Brief never triggers uploads or replaces assets.
+Brief updates send only changed fields. The service merges objects recursively and preserves omitted keys. Use `null` to clear a value. Arrays are replaced in full. Use `--name` to rename a product. The server ignores `product_name` in the Brief. Media metadata in the Brief never triggers uploads or replaces assets.
 
 Generation is an optional discovery condition: `--edition 1` selects first-generation elements and `--edition 2` selects second-generation elements. Usually no selection is needed; omit it to browse without a generation filter. It can be combined with supported keyword/category conditions and pagination.
 
@@ -504,7 +504,7 @@ Personal, official and community discovery lists include `description`, truncate
 
 The response field `edition` identifies element generation: `1` for first generation and `2` for second generation. Table output displays 第一代 / 第二代. Usually no generation filter is needed.
 
-Get, update, delete and collection actions take an element ID without an edition argument. First-generation elements support personal label edits through `--label` / `--clear-labels`. Second-generation elements do not support personal labels. Create and second-generation updates accept one `--tag` platform category ID. Both generations support name and description edits. Update-name validity is checked by the service. First-generation updates support personal labels and preserve the existing style when editing the description; image replacement is currently unavailable. Image replacement with `--image` or `--asset-id` is supported only for second-generation image elements. Updating the tag replaces the existing category. Save changes into or out of the product category separately. `--tag` conflicts with `--label` and `--clear-labels`. Editing names, descriptions or images requires permission to edit the element. `--recaption` edits the description; a name/description edit does not re-upload images.
+Get, update, delete and collection actions take an element ID without an edition argument. First-generation elements support personal label edits through `--label` / `--clear-labels`. Second-generation elements do not support personal labels. Create and second-generation updates accept one `--tag` platform category ID. Both generations support name and description edits. Update-name validity is checked by the service. First-generation updates support personal labels and preserve the existing style when editing the description; image replacement is currently unavailable. Image replacement with `--image` or `--asset-id` is supported only for second-generation image elements. Updating the tag replaces the existing category. You can submit a category change and replacement media in one update. `--tag` conflicts with `--label` and `--clear-labels`. Editing names, descriptions or images requires permission to edit the element. `--recaption` edits the description; a name/description edit does not re-upload images.
 
 ### Creations
 
