@@ -172,7 +172,8 @@ pub struct UpdateArgs {
     tag_id: Option<String>,
     #[command(flatten)]
     media: super::element_storage::MediaArgs,
-    /// Replace the entire product Brief with a JSON object or file. Pass {} to clear it.
+    /// Replace the entire product Brief with a JSON object or file.
+    /// Omit --brief to keep the current Brief or pass {} to clear it.
     #[arg(long, value_name = "JSON|FILE", value_parser = parse_brief)]
     brief: Option<Map<String, Value>>,
 }
@@ -839,6 +840,9 @@ fn library_update_body(args: &UpdateArgs, current: &Value) -> Result<(Value, Str
         element["tag_ids"] = json!([tag_id]);
         mask.push("tag_ids");
     }
+    // The extension mask replaces the whole Brief independently of components.
+    // Filtering out unchanged keys would delete them. An explicit {} clears the
+    // Brief, so only omit extension from the mask when --brief is absent.
     if let Some(brief) = &args.brief {
         element["extension"] = json!({"brief":brief});
         mask.push("extension");
