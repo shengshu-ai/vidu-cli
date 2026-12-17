@@ -446,7 +446,9 @@ vidu-cli quota records --page 0 --pagesz 20
 
 管理个人、官方和社区主体。以下命令对所有用户可用，不需要配置环境开关。
 
-`element create` 创建第二代图片主体。必须从 `element tags` 选择一个分类，并传入 1–3 张本地图片、HTTP 图片地址，或已有平台资产 ID；图片输入和资产 ID 不能混用。第一项为主图，其他为辅助图。不传描述时由服务端生成。创建不提供 `--edition` 或 `--style`。
+`element create` 创建第二代图片主体。通过 `--tag` 指定 `element tags` 返回的数字分类 ID。可以传本地图片、HTTP 图片地址或已有平台资产 ID。图片和资产 ID 不能混用，第一张为主图。普通主体省略描述时由服务端生成。
+
+创建主体或用 `element update` 替换素材时，**普通主体传 1–3 张图片，商品主体传 1–20 张图片**。同时修改分类时，按目标分类的上限传图。
 
 ```bash
 vidu-cli element tags
@@ -456,6 +458,24 @@ vidu-cli element create --name "商品" --tag "$TAG_ID" --asset-id "$ASSET_ID"
 vidu-cli element update "$ELEMENT_ID" --asset_id "$ASSET_ID"
 vidu-cli element update "$ELEMENT_ID" --tag "$TAG_ID"
 ```
+
+**商品主体**
+
+把 `$PRODUCT_TAG_ID` 设为商品分类的数字 ID。创建时照常传 `--name` 和图片。`--brief` 接收 JSON 对象或文件路径，内容直接放进 `extension.brief`。
+
+```bash
+vidu-cli element create --tag "$PRODUCT_TAG_ID" --name "旅行背包" --image ./front.jpg --video ./demo.mp4 --brief ./product.json
+vidu-cli element update "$ELEMENT_ID" --asset-id "$IMAGE_ASSET_ID" --video ./new.mp4
+vidu-cli element update "$ELEMENT_ID" --image ./new.jpg
+vidu-cli element update "$ELEMENT_ID" --image ./new.jpg --video ./front.mp4 --video ./side.mp4
+vidu-cli element update "$ELEMENT_ID" --brief ./updated-product.json
+```
+
+`--video` 仅用于商品，支持本地文件、HTTP(S) 地址或已上传的素材 URI（`ssupload:?id=...`）。上传支持 MP4、MOV 和 WebM，每个文件最多 50 MiB。多个视频重复传 `--video`。视频不占图片名额。
+
+**传入素材会整体替换原有图片和视频。** 请一次传入全部需要的素材。只传图片会移除原视频，传视频时必须同时用 `--image` 或 `--asset-id` 指定图片。不传素材参数时，原素材不变。
+
+**传入 `--brief` 会整体替换 `extension.brief`。** 请传入要保留的全部字段。只传价格会移除原品牌、卖点等其他资料。省略 `--brief` 保留原资料，传 `--brief '{}'` 清空资料。改名用 `--name`，服务端会忽略 Brief 内的 `product_name`。Brief 中的图片和视频信息不会触发上传或替换素材。
 
 代际是可选查询条件：`--edition 1` 筛选第一代，`--edition 2` 筛选第二代。通常无需指定；不传则不按代际筛选。可以与该来源支持的关键词、分类和分页条件组合。
 
@@ -483,7 +503,7 @@ vidu-cli element favorites --source official --edition 2
 
 响应中的 `edition` 表示主体代际：`1` 为第一代，`2` 为第二代；表格显示“第一代／第二代”。通常无需按代际筛选。
 
-详情、更新、删除、收藏和取消收藏直接使用主体 ID，无需指定代际。第一代支持 `--label` / `--clear-labels` 编辑个人标签；第二代不支持个人标签；创建和第二代更新可通过单个 `--tag` 指定平台预设分类。两代编辑时名称是否合法均由服务端校验。第一代更新支持名称、描述和个人标签，编辑描述时保留原风格，暂不支持换图。`--image` 和 `--asset-id` 图片更新仅支持第二代图片主体；非图片主体不能换图。`update --tag` 整体替换原分类，可与名称、描述或图片更新一起提交，不能与 `--label` / `--clear-labels` 混用。名称、描述及整体替换图片需要具备主体编辑权限。`--recaption` 修改描述；仅修改名称或描述不会重新上传图片。
+详情、更新、删除、收藏和取消收藏直接使用主体 ID，无需指定代际。第一代支持 `--label` / `--clear-labels` 编辑个人标签；第二代不支持个人标签；创建和第二代更新可通过单个 `--tag` 指定平台预设分类。两代编辑时名称是否合法均由服务端校验。第一代更新支持名称、描述和个人标签，编辑描述时保留原风格，暂不支持换图。`--image` 和 `--asset-id` 图片更新仅支持第二代图片主体；非图片主体不能换图。`update --tag` 整体替换原分类，可在同一次更新中替换素材。分类不能与 `--label` / `--clear-labels` 混用。名称、描述及整体替换图片需要具备主体编辑权限。`--recaption` 修改描述；仅修改名称或描述不会重新上传图片。
 
 ### 作品
 

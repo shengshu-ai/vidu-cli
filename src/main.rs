@@ -596,7 +596,7 @@ enum TaskAction {
 enum ElementAction {
     /// Get latest visible element
     Get { element_id: String },
-    /// Update personal element metadata or replace its ordered images
+    /// Update personal element metadata, images or product videos
     Update(commands::elements::UpdateArgs),
     /// Get first-level element tags (for --tag IDs)
     Tags,
@@ -646,7 +646,7 @@ enum ElementAction {
         #[arg(long = "image", action = clap::ArgAction::Append)]
         images: Vec<String>,
     },
-    /// Create a second-generation image element
+    /// Create a second-generation image element with optional product videos
     Create(commands::elements::CreateArgs),
     /// List personal or official elements
     List {
