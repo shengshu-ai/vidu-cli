@@ -448,7 +448,9 @@ vidu-cli quota records --page 0 --pagesz 20
 
 Manage personal, official, and community elements. These commands are available to all users without an environment switch.
 
-`element create` creates a second-generation image element. Pass a numeric category ID from `element tags` to `--tag`. The CLI accepts 1–20 images. The service validates the media for the selected category. Use local files or HTTP image URLs, or pass existing platform asset IDs separately. The first image is the main image. The service generates a missing description for regular elements.
+`element create` creates a second-generation image element. Pass a numeric category ID from `element tags` to `--tag`. Use local files or HTTP image URLs, or pass existing platform asset IDs separately. The first image is the main image. The service generates a missing description for regular elements.
+
+When creating an element or replacing media with `element update`, supply **1–3 images for regular elements** or **1–20 images for products**. If you also change the category, use the new category's limit.
 
 ```bash
 vidu-cli element tags
@@ -471,7 +473,7 @@ vidu-cli element update "$ELEMENT_ID" --image ./new.jpg --video ./front.mp4 --vi
 vidu-cli element update "$ELEMENT_ID" --brief ./updated-product.json
 ```
 
-Products accept repeated `--video` flags for local files, HTTP(S) URLs or completed material upload URIs (`ssupload:?id=...`). Uploads support MP4, MOV and WebM up to 50 MiB per file. Creation and media replacement require 1–20 images. Videos do not count toward that limit.
+Products accept repeated `--video` flags for local files, HTTP(S) URLs or completed material upload URIs (`ssupload:?id=...`). Uploads support MP4, MOV and WebM up to 50 MiB per file. Videos do not count toward the image limit.
 
 **Supplying media replaces all existing images and videos.** Include every item you want in the result. Passing only images removes existing videos. When supplying video, include images via `--image` or `--asset-id`. Omitting all media flags leaves the media unchanged.
 

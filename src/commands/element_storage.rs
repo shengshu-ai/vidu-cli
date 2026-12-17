@@ -12,10 +12,12 @@ const MAX_VIDEO_BYTES: u64 = 50 * 1024 * 1024;
 
 #[derive(Args)]
 pub struct MediaArgs {
-    /// Ordered images (up to 20). The first is main. Updates replace all media.
+    /// Ordered images (1-3 for regular elements, 1-20 for products).
+    /// The first image is the main image. Updates replace all media.
     #[arg(long = "image", action = clap::ArgAction::Append, conflicts_with = "asset_ids")]
     pub images: Vec<String>,
-    /// Existing image asset IDs. Updates replace all media on a second-generation element.
+    /// Existing image asset IDs (1-3 for regular elements, 1-20 for products).
+    /// Updates replace all media on a second-generation element.
     #[arg(long = "asset-id", visible_alias = "asset_id", action = clap::ArgAction::Append, conflicts_with = "images")]
     pub asset_ids: Vec<String>,
     /// Product video (MP4, MOV, WebM), HTTP(S) URL or material upload URI. Repeat for multiple videos.
@@ -36,9 +38,10 @@ impl MediaArgs {
     /// Validate before side effects. Ownership and asset readability are checked
     /// by the service; the CLI does not assign an owner or guess asset metadata.
     pub fn validate(&self) -> Result<(), String> {
+        // Enforcing the 3-image limit for regular elements would require a lookup for numeric --tag values.
         if !(1..=20).contains(&self.image_count()) {
             return Err(
-                "Must provide 1-20 images or platform asset IDs via --image or --asset-id".into(),
+                "Use --image or --asset-id to provide 1-3 images for regular elements or 1-20 for products".into(),
             );
         }
         for (flag, files) in [("--image", &self.images), ("--video", &self.videos)] {

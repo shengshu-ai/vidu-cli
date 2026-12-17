@@ -446,7 +446,9 @@ vidu-cli quota records --page 0 --pagesz 20
 
 管理个人、官方和社区主体。以下命令对所有用户可用，不需要配置环境开关。
 
-`element create` 创建第二代图片主体。通过 `--tag` 指定 `element tags` 返回的数字分类 ID。CLI 接受 1–20 张图片，服务端按目标分类校验素材。可以传本地图片、HTTP 图片地址或已有平台资产 ID。图片和资产 ID 不能混用，第一张为主图。普通主体省略描述时由服务端生成。
+`element create` 创建第二代图片主体。通过 `--tag` 指定 `element tags` 返回的数字分类 ID。可以传本地图片、HTTP 图片地址或已有平台资产 ID。图片和资产 ID 不能混用，第一张为主图。普通主体省略描述时由服务端生成。
+
+创建主体或用 `element update` 替换素材时，**普通主体传 1–3 张图片，商品主体传 1–20 张图片**。同时修改分类时，按目标分类的上限传图。
 
 ```bash
 vidu-cli element tags
@@ -469,7 +471,7 @@ vidu-cli element update "$ELEMENT_ID" --image ./new.jpg --video ./front.mp4 --vi
 vidu-cli element update "$ELEMENT_ID" --brief ./updated-product.json
 ```
 
-`--video` 仅用于商品，支持本地文件、HTTP(S) 地址或已上传的素材 URI（`ssupload:?id=...`）。上传支持 MP4、MOV 和 WebM，每个文件最多 50 MiB。多个视频重复传 `--video`。创建和替换素材都需要 1–20 张图片，视频不占图片名额。
+`--video` 仅用于商品，支持本地文件、HTTP(S) 地址或已上传的素材 URI（`ssupload:?id=...`）。上传支持 MP4、MOV 和 WebM，每个文件最多 50 MiB。多个视频重复传 `--video`。视频不占图片名额。
 
 **传入素材会整体替换原有图片和视频。** 请一次传入全部需要的素材。只传图片会移除原视频，传视频时必须同时用 `--image` 或 `--asset-id` 指定图片。不传素材参数时，原素材不变。
 
