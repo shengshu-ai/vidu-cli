@@ -43,7 +43,7 @@ export VIDU_BASE_URL=https://service.vidu.cn  # China: service.vidu.cn, Global: 
 vidu-cli [--format json|table] <COMMAND>
 
 Commands:
-  upload   Upload image → get ssupload URI
+  upload   Upload an image or MP4/MOV video → get ssupload URI
   task     Task operations
   element  Element (reference material) operations
   creation Creation lists and favorites
@@ -59,10 +59,11 @@ Replace `TASK_ID`, `VOICE_ID`, and pagination tokens below with values returned 
 
 ### Upload
 
-Upload a local image and get a reusable `ssupload:?id=xxx` URI:
+Upload a local image or MP4/MOV video and get a reusable `ssupload:?id=xxx` URI.
 
 ```bash
 vidu-cli upload ./photo.jpg
+vidu-cli upload ./reference.mp4
 ```
 
 ---
@@ -72,16 +73,16 @@ vidu-cli upload ./photo.jpg
 #### Submit a task
 
 ```bash
-vidu-cli task submit --type <TYPE> --prompt <PROMPT> \
-  --model-version <VERSION> [--duration <DURATION>] [--resolution <RESOLUTION>] [OPTIONS]
+vidu-cli task submit --type <TYPE> --model-version <VERSION> \
+  [--prompt <PROMPT>] [--duration <DURATION>] [--resolution <RESOLUTION>] [OPTIONS]
 ```
 
 **Common options:**
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--duration` | Drama, Wan 3, HappyWan: 5; legacy video models: required | Video duration in seconds. Drama accepts 4-30; Wan 3 accepts 2-30 with input video + output ≤30; HappyWan accepts 2-45. Image tasks ignore it |
-| `--resolution` | Drama, Wan 3, HappyWan: 720p; legacy submit models: required | Supported output size. Cost queries keep the legacy 1080p default |
+| `--duration` | MAGI-2 defaults to 4. Drama, Seedance 2.6, Wan 3, HappyWan, Kling, and PixVerse V7 default to 5. Other video models require a value | Video duration in seconds. See the model limits below. Image tasks ignore this option |
+| `--resolution` | Drama, Seedance 2.6, Wan 3, HappyWan, and PixVerse V7 default to 720p. MAGI-2 and Kling default to 1080p | The available values depend on the model. Older models may require a value for submission and default to 1080p for quotes |
 | `--aspect-ratio` | Drama, Wan 3, HappyWan: 16:9; otherwise backend default | Images accept positive `w:h` or `auto`; model `3.1` is limited to 1:10–10:1. Image 2.5 includes `3:2`, `2:3`, `21:9`, `9:21`. Ordinary Vidu video forwards positive `w:h`; SD2.0, Wan 3, and HappyWan include `21:9` / `adaptive`; SD2.5 retains the five standard ratios |
 | `--schedule-mode` | auto | `nopeak` uses off-peak quota subject to server eligibility, remaining quota, and task/model rules; `claw_pass` uses pass quota; `normal` uses credits. Q4 defaults to `normal`, rejects `claw_pass`, and accepts `nopeak` subject to server rules. SD rejects `nopeak`; Drama, Wan 3, and HappyWan support only `normal` credits. Other models auto-detect an active claw pass, otherwise use `normal` |
 | `--nopeak-accelerated` | account preference | With `nopeak`, `true` uses credits to accelerate and `false` uses low speed. An account without a saved choice must confirm first. Ignored for other schedule modes. |
@@ -92,13 +93,17 @@ vidu-cli task submit --type <TYPE> --prompt <PROMPT> \
 | `--codec` | h265 | `h264`, `h265`, `h264_pro`, `h265_pro`; the server checks membership for pro codecs |
 | `--movement-amplitude` | auto | Video motion intensity |
 
-Text prompts must be nonempty. The server applies the following generation limits per text prompt, counted as Unicode characters rather than UTF-8 bytes. The CLI forwards the text unchanged and leaves length validation to the backend:
+Seedance 2.6 image and first/last-frame tasks and PixVerse V7 image-to-video accept an omitted prompt. Other combinations require nonempty text. Limits count Unicode characters. The server also checks the text after expanding material references.
 
 | Model / task | Maximum characters per text prompt |
 |--------------|------------------------------------|
 | Q4 (`3.4`) `img2video` and `character2video` | 20000 |
 | Wan 3 (`viduq2-drama-std`), all four video task types | 20000 |
 | HappyWan (`happywan`), `character2video` | 15000 |
+| Seedance 2.6 standard/Flash and MAGI-2 | 15000 |
+| Kling 4.0 | 25000 |
+| Kling 4.5 | 22000 |
+| PixVerse V7 | 20000 |
 | Other supported generation combinations, including SD, Q3.1 Drama, and image tasks | 5000 |
 
 UTF-8 prompt files read through `--prompt-path` / `--prompt-file` must also fit the local 1 MiB file-reading limit. Ordinary tasks allow up to 20 prompt objects, counting text, images, materials, and other prompts; Drama/Wan use their separate media-count rules. TTS has the separate segment and combined limits documented below.
@@ -196,6 +201,37 @@ vidu-cli task cost --type character2video --model-version happywan \
 vidu-cli task submit --type character2video --model-version happywan \
   --prompt "Continue the shot in Video 1 with the character in Image 1" \
   --image ./character.jpg --video ./reference.mp4 --duration 10 --wait
+```
+
+**Seedance 2.6, MAGI-2, Kling, and PixVerse V7**
+
+All six models require active membership and use `normal` credits. The two Seedance 2.6 variants support one to four outputs. The other four models produce one output per task. Seedance 2.6 and PixVerse V7 always generate audio. Kling 4.5 generates silent 480p drafts and 1080p clips.
+
+| Model ID | Task types | Duration (default) | Resolution (default in bold) |
+| --- | --- | --- | --- |
+| `viduq4.1-drama-std` | Text, image, first/last frames, reference | 4–30s (5s) | **720p**, 1080p, 4k |
+| `viduq4.1-drama-fast` | Text, image, first/last frames, reference | 4–30s (5s) | **720p**, 1080p |
+| `magi-2` | Reference | 4–30s (4s) | **1080p** |
+| `kling-4.0` | Text, image, first/last frames, reference | 3–30s (5s) | 720p, **1080p**, 4k |
+| `kling-4.5` | Text, image, first/last frames | 3–45s (5s) | 480p, **1080p** |
+| `pixverse-v7` | Text, first image, reference | 3–60s (5s) | 480p, **720p**, 1080p, 2k |
+
+Use `text2video` for text, `img2video` for a first image, `headtailimg2video` for first and last frames, and `character2video` for references.
+
+- **Seedance 2.6** follows the first image's aspect ratio for image and first/last-frame tasks. Text and reference tasks support 16:9 (default), 9:16, 1:1, 4:3, and 3:4. Reference generation requires an image, image subject, or video. Standard accepts up to 30 images, 10 videos, and 10 audio clips. Flash accepts 10, 5, and 5. Video and audio clips run 4–30s each, with a 30s total per media type.
+- **MAGI-2** accepts up to 10 images or image subjects and 5 reference videos. Videos run 2–30s each and total up to 30s. Its quote is based on output duration.
+- **Kling 4.0** accepts up to 5 reference videos for image, first/last-frame, and reference tasks. Videos run 3–30s each and total up to 30s. Reference tasks accept up to 10 images or image subjects.
+- **PixVerse V7** defaults to `adaptive` for image tasks and 16:9 for text and reference tasks. Reference tasks accept up to 30 images or subjects, 5 videos, and 10 audio clips, including audio-only references. Video and audio clips run 3–30s each, with a 30s total per media type. Use WAV, MP3, or M4A audio.
+
+Reference quotes accept repeatable `--video` URIs for Seedance 2.6 and PixVerse V7 reference tasks and for Kling 4.0 image, first/last-frame, and reference tasks. Upload each clip once and reuse its `ssupload_uri` for quoting and submission. Kling 4.0 quotes use the duration recorded at upload. The server measures it again at submission.
+
+```bash
+vidu-cli upload ./reference.mp4
+# Replace 123 with the upload ID from the first command
+vidu-cli task cost --type character2video --model-version viduq4.1-drama-std \
+  --duration 10 --video 'ssupload:?id=123'
+vidu-cli task submit --type character2video --model-version viduq4.1-drama-std \
+  --duration 10 --video 'ssupload:?id=123' --prompt "Continue the shot" --wait
 ```
 
 **Image 2.6 output**

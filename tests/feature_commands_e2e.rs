@@ -1641,6 +1641,222 @@ fn happywan_quote_includes_reference_duration_and_rerun_uses_model_defaults() {
 }
 
 #[test]
+fn member_video_models_share_defaults_for_submit_quote_and_rerun() {
+    let cases = [
+        ("viduq4.1-drama-std", "img2video", "5", "720p", None, true),
+        (
+            "viduq4.1-drama-fast",
+            "headtailimg2video",
+            "5",
+            "720p",
+            None,
+            true,
+        ),
+        (
+            "magi-2",
+            "character2video",
+            "4",
+            "1080p",
+            Some("16:9"),
+            false,
+        ),
+        ("kling-4.0", "img2video", "5", "1080p", Some("16:9"), false),
+        ("kling-4.5", "text2video", "5", "1080p", Some("16:9"), false),
+        (
+            "pixverse-v7",
+            "img2video",
+            "5",
+            "720p",
+            Some("adaptive"),
+            true,
+        ),
+    ];
+    for (model, kind, duration, resolution, ratio, fixed_audio) in cases {
+        let mut quote_query = vec![
+            ("type", kind),
+            ("settings.duration", duration),
+            ("settings.model_version", model),
+            ("settings.resolution", resolution),
+            ("settings.sample_count", "1"),
+            ("settings.codec", "h265"),
+            ("settings.schedule_mode", "normal"),
+        ];
+        if let Some(ratio) = ratio {
+            quote_query.push(("settings.aspect_ratio", ratio));
+        }
+        if fixed_audio {
+            quote_query.push(("settings.with_audio", "true"));
+        }
+        let optional_prompt = fixed_audio && kind != "character2video";
+        let mut submit_args = vec!["task", "submit", "--type", kind, "--model-version", model];
+        let mut prompts = Vec::new();
+        if !optional_prompt {
+            submit_args.extend(["--prompt", "A stationary figure"]);
+            prompts.push(json!({"type":"text","content":"A stationary figure"}));
+        }
+        if kind != "text2video" {
+            submit_args.extend(["--image", "ssupload:?id=21"]);
+            prompts.push(json!({"type":"image","content":"ssupload:?id=21"}));
+        }
+        if kind == "headtailimg2video" {
+            submit_args.extend(["--image", "ssupload:?id=22", "--aspect-ratio", "1:1"]);
+            prompts.push(json!({"type":"image","content":"ssupload:?id=22"}));
+        }
+
+        let check_request = move |request: &Request| {
+            let body = request.json();
+            let settings = &body["settings"];
+            assert_eq!(body["type"], kind);
+            assert_eq!(settings["model_version"], model);
+            assert_eq!(settings["duration"].as_i64(), duration.parse().ok());
+            assert_eq!(settings["resolution"], resolution);
+            assert_eq!(settings["aspect_ratio"].as_str(), ratio);
+            assert_eq!(settings["schedule_mode"], "normal");
+            if fixed_audio {
+                assert_eq!(settings["with_audio"], true);
+                assert_eq!(body["input"]["with_audio"], true);
+            }
+            assert_eq!(
+                body["input"]["prompts"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|prompt| prompt["type"] == "text"),
+                !optional_prompt,
+            );
+        };
+        let server = Mock::new(|_| {
+            vec![
+                get(
+                    "/vidu/v1/tasks/credits",
+                    json!({"cost_credits":37,"can_submit":true}),
+                )
+                .query(&quote_query),
+                Step::json("POST", "/vidu/v1/tasks", json!({"id":"submitted"}))
+                    .check(check_request),
+                get(
+                    "/vidu/v1/tasks/old",
+                    json!({"type":kind,"input":{"prompts":prompts},"settings":{"model_version":model}}),
+                ),
+                Step::json("POST", "/vidu/v1/tasks", json!({"id":"rerun"})).check(check_request),
+            ]
+        });
+        let quote = envelope(
+            &server.run(&["task", "cost", "--type", kind, "--model", model]),
+            true,
+        );
+        assert_eq!(quote["cost_credits"], 37);
+        envelope(&server.run(&submit_args), true);
+        envelope(&server.run(&["task", "rerun", "old"]), true);
+        server.finish();
+    }
+}
+
+#[test]
+fn uploaded_video_is_reusable_for_reference_quote_and_submission() {
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/reference_864x486_5s.mp4"
+    );
+    let tool_path = tempfile::tempdir().unwrap();
+    let model = "viduq4.1-drama-std";
+    let first_video = "ssupload:?id=123";
+    let second_video = "ssupload:?id=124";
+    let server = Mock::new(|base| {
+        vec![
+            Step::json(
+                "POST",
+                "/tools/v1/files/uploads",
+                json!({"id":"123","put_url":format!("{base}/blob/reference.mp4")}),
+            )
+            .body(json!({"scene":"vidu","metadata":{"image-width":"864","image-height":"486","duration":"5"}})),
+            Step::json("PUT", "/blob/reference.mp4", json!({})).check(move |request| {
+                assert_eq!(request.headers["content-type"], "video/mp4");
+                assert_eq!(request.body, std::fs::read(fixture).unwrap());
+            }),
+            Step::json("PUT", "/tools/v1/files/uploads/123/finish", json!({}))
+                .body(json!({"id":"123","etag":"test-etag"})),
+            get("/vidu/v1/tasks/credits", json!({"cost_credits":90,"can_submit":true}))
+                .query(&[
+                    ("type", "character2video"),
+                    ("settings.model_version", model),
+                    ("settings.duration", "5"),
+                    ("settings.resolution", "720p"),
+                    ("settings.aspect_ratio", "16:9"),
+                    ("settings.sample_count", "1"),
+                    ("settings.codec", "h265"),
+                    ("settings.schedule_mode", "normal"),
+                    ("settings.with_audio", "true"),
+                    ("reference_video_uris", first_video),
+                    ("reference_video_uris", second_video),
+                ]),
+            Step::json("POST", "/vidu/v1/tasks", json!({"id":"reference-task"})).check(move |request| {
+                let body = request.json();
+                assert_eq!(body["input"]["prompts"][1]["content"], first_video);
+                assert_eq!(body["input"]["prompts"][2]["content"], second_video);
+            }),
+        ]
+    });
+    let upload = envelope(
+        &server.run_env(
+            &["upload", fixture],
+            &[("PATH", tool_path.path().to_str().unwrap())],
+        ),
+        true,
+    );
+    assert_eq!(
+        upload,
+        json!({"ok":true,"upload_id":"123","ssupload_uri":first_video})
+    );
+    let shared_args = [
+        "--type",
+        "character2video",
+        "--model-version",
+        model,
+        "--video",
+        upload["ssupload_uri"].as_str().unwrap(),
+        "--video",
+        second_video,
+    ];
+    let mut cost = vec!["task", "cost"];
+    cost.extend(shared_args);
+    assert_eq!(envelope(&server.run(&cost), true)["cost_credits"], 90);
+    let mut submit = vec!["task", "submit", "--prompt", "Continue both shots"];
+    submit.extend(shared_args);
+    envelope(&server.run(&submit), true);
+    server.finish();
+}
+
+#[test]
+fn image_upload_still_uses_file_contents_when_the_suffix_is_mov() {
+    let (directory, _, bytes) = element_image_fixture();
+    let path = directory.path().join("image.mov");
+    std::fs::write(&path, &bytes).unwrap();
+    let server = Mock::new(|base| {
+        vec![
+            Step::json(
+                "POST",
+                "/tools/v1/files/uploads",
+                json!({"id":"24","put_url":format!("{base}/blob/image")}),
+            )
+            .body(json!({"scene":"vidu","metadata":{"image-width":"64","image-height":"64"}})),
+            Step::json("PUT", "/blob/image", json!({})).check(move |request| {
+                assert_eq!(request.headers["content-type"], "image/png");
+                assert_eq!(request.body, bytes);
+            }),
+            Step::json("PUT", "/tools/v1/files/uploads/24/finish", json!({}))
+                .body(json!({"id":"24","etag":"test-etag"})),
+        ]
+    });
+    let upload = envelope(&server.run(&["upload", path.to_str().unwrap()]), true);
+    assert_eq!(
+        upload,
+        json!({"ok":true,"upload_id":"24","ssupload_uri":"ssupload:?id=24"})
+    );
+    server.finish();
+}
+
+#[test]
 fn wan_cost_defaults_and_resolution_quotes_are_returned_by_server() {
     for (resolution, rate) in [("480p", 6), ("720p", 10), ("1080p", 20)] {
         let server = Mock::new(|_| {
