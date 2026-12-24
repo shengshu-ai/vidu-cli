@@ -43,7 +43,7 @@ export VIDU_BASE_URL=https://service.vidu.cn  # 中国大陆: service.vidu.cn，
 vidu-cli [--format json|table] <COMMAND>
 
 Commands:
-  upload   上传图片 → 获取 ssupload URI
+  upload   上传图片或 MP4/MOV 视频 → 获取 ssupload URI
   task     任务操作
   element  素材（参考元素）操作
   creation 作品列表与收藏
@@ -59,10 +59,11 @@ Commands:
 
 ### 上传
 
-上传本地图片，获取可复用的 `ssupload:?id=xxx` URI：
+上传本地图片或 MP4/MOV 视频，获取可复用的 `ssupload:?id=xxx` URI：
 
 ```bash
 vidu-cli upload ./photo.jpg
+vidu-cli upload ./reference.mp4
 ```
 
 ---
@@ -72,16 +73,16 @@ vidu-cli upload ./photo.jpg
 #### 提交任务
 
 ```bash
-vidu-cli task submit --type <TYPE> --prompt <PROMPT> \
-  --model-version <VERSION> [--duration <DURATION>] [--resolution <RESOLUTION>] [OPTIONS]
+vidu-cli task submit --type <TYPE> --model-version <VERSION> \
+  [--prompt <PROMPT>] [--duration <DURATION>] [--resolution <RESOLUTION>] [OPTIONS]
 ```
 
 **常用选项：**
 
 | 选项 | 默认值 | 说明 |
 |------|--------|------|
-| `--duration` | Drama、Wan 3、HappyWan：5；旧视频模型：必填 | 视频时长（秒）。Drama 支持 4–30 秒，Wan 3 支持 2–30 秒且输入视频与输出合计 ≤30 秒，HappyWan 支持 2–45 秒。图片任务忽略此项 |
-| `--resolution` | Drama、Wan 3、HappyWan：720p；旧版 submit 模型：必填 | 输出分辨率。旧模型的 cost 查询仍默认 1080p |
+| `--duration` | MAGI-2：4；Drama、Seedance 2.6、Wan 3、HappyWan、Kling、PixVerse V7：5；其他视频模型：必填 | 视频时长（秒）。图片任务忽略此项，视频范围见各模型说明 |
+| `--resolution` | Drama、Seedance 2.6、Wan 3、HappyWan、PixVerse V7：720p；MAGI-2、Kling：1080p | 输出分辨率按模型校验。较早的模型在提交时可能需要显式指定，基础报价默认 1080p |
 | `--aspect-ratio` | Drama/Wan：16:9；其他省略交后端 | 图片支持正数 `w:h` 或 `auto`；`3.1` 图片限 1:10–10:1。Image 2.5 含 `3:2`、`2:3`、`21:9`、`9:21`；普通 Vidu 视频允许透传正数 `w:h`；SD2.0/Wan 含 `21:9` / `adaptive`；SD2.5 保留原有五种比例 |
 | `--schedule-mode` | auto | `nopeak` 使用闲时额度，资格、剩余额度及任务/模型限制由服务端校验；`claw_pass` 使用通行证额度；`normal` 使用积分。Q4 默认 `normal`，不支持 `claw_pass`，并可按服务端规则使用 `nopeak`。SD 禁止 `nopeak`；Drama、Wan 3 和 HappyWan 只支持积分模式 `normal`。其他模型省略时自动检测有效 claw pass，否则使用 `normal` |
 | `--with-audio` | 保持现有行为 | 控制支持模型的视频输出是否生成音频。`--with-audio` 开启，`--with-audio=false` 关闭；支持 `submit`、`cost`、`rerun`，与参考音频输入 `--audio` 分开使用 |
@@ -91,13 +92,17 @@ vidu-cli task submit --type <TYPE> --prompt <PROMPT> \
 | `--codec` | h265 | `h264`、`h265`、`h264_pro`、`h265_pro`；pro 编码的会员资格由服务端校验 |
 | `--movement-amplitude` | auto | 视频运动幅度 |
 
-文本提示词必须非空。生成任务的服务端长度上限如下，按每个 text prompt 的 Unicode 字符数统计，不按 UTF-8 字节数统计；CLI 原样发送文本，由后端执行长度校验：
+Seedance 2.6 两档的图生和首尾帧、PixVerse V7 的图生可省略提示词。其他组合需要非空文本。提示词上限以 Unicode 字符数计算，服务端也会校验展开素材后的文本。
 
 | 模型 / 任务 | 每个文本提示词上限 |
 |-------------|-------------------|
 | Q4（`3.4`）的 `img2video`、`character2video` | 20000 字符 |
 | Wan 3（`viduq2-drama-std`）的四类视频任务 | 20000 字符 |
 | HappyWan（`happywan`）的 `character2video` | 15000 字符 |
+| Seedance 2.6 两档、MAGI-2 | 15000 字符 |
+| Kling 4.0 | 25000 字符 |
+| Kling 4.5 | 22000 字符 |
+| PixVerse V7 | 20000 字符 |
 | 其他已支持的生成组合，包括 SD、Q3.1 Drama 和图片任务 | 5000 字符 |
 
 通过 `--prompt-path` / `--prompt-file` 读取的 UTF-8 提示词文件还须不超过 1 MiB，这是本地文件读取限制。普通任务最多 20 个 prompt 对象，文本、图片和素材等均占用对象数量；Drama/Wan 使用各自独立的媒体数量规则。TTS 另有下文的分段及合计长度限制。
@@ -196,6 +201,37 @@ vidu-cli task cost --type character2video --model-version happywan \
 vidu-cli task submit --type character2video --model-version happywan \
   --prompt "用图 1 的角色延续视频 1 的镜头" \
   --image ./character.jpg --video ./reference.mp4 --duration 10 --wait
+```
+
+**Seedance 2.6、MAGI-2、Kling 和 PixVerse V7**
+
+六个模型均需有效会员权益，使用 `normal` 积分调度。Seedance 2.6 两档支持每次 1–4 个成片，其他四个模型每次生成一个。Seedance 2.6 两档和 PixVerse V7 固定生成音频。Kling 4.5 提供无声的 480p 样片和 1080p 成片。
+
+| 模型 ID | 任务类型 | 时长（默认） | 分辨率（默认加粗） |
+| --- | --- | --- | --- |
+| `viduq4.1-drama-std` | 文生、图生、首尾帧、参考生 | 4–30 秒（5 秒） | **720p**、1080p、4k |
+| `viduq4.1-drama-fast` | 文生、图生、首尾帧、参考生 | 4–30 秒（5 秒） | **720p**、1080p |
+| `magi-2` | 参考生 | 4–30 秒（4 秒） | **1080p** |
+| `kling-4.0` | 文生、图生、首尾帧、参考生 | 3–30 秒（5 秒） | 720p、**1080p**、4k |
+| `kling-4.5` | 文生、图生、首尾帧 | 3–45 秒（5 秒） | 480p、**1080p** |
+| `pixverse-v7` | 文生、单首帧图生、参考生 | 3–60 秒（5 秒） | 480p、**720p**、1080p、2k |
+
+文生、图生、首尾帧和参考生分别对应 `text2video`、`img2video`、`headtailimg2video` 和 `character2video`。
+
+- **Seedance 2.6** 图生及首尾帧沿用首图比例。文生和参考生支持 16:9、9:16、1:1、4:3、3:4，默认 16:9。参考生至少需要一张图、图像主体或一段视频。标准版最多 30 张图、10 段视频、10 段音频，Flash 分别为 10、5、5。视频和音频各自单段 4–30 秒，每类合计最多 30 秒。
+- **MAGI-2** 参考生接受最多 10 张图或图像主体以及 5 段视频。参考视频单段 2–30 秒，合计最多 30 秒。积分按输出时长报价。
+- **Kling 4.0** 图生、首尾帧和参考生均可附带最多 5 段参考视频，单段 3–30 秒，合计最多 30 秒。参考生可使用最多 10 张图或图像主体。
+- **PixVerse V7** 图生默认 `adaptive`，文生和参考生默认 16:9。参考生接受最多 30 张图或主体、5 段视频、10 段音频，支持音频作为唯一参考媒体。单段视频或音频 3–30 秒，按类型合计最多 30 秒。音频可上传 WAV、MP3 或 M4A。
+
+Seedance 2.6 两档和 PixVerse V7 的参考生，以及 Kling 4.0 的图生、首尾帧和参考生，可以在报价时重复传入 `--video`。先上传一次，把返回的 `ssupload_uri` 同时用于报价和提交。Kling 4.0 报价使用上传时记录的时长，提交时由服务端重新探测。
+
+```bash
+vidu-cli upload ./reference.mp4
+# 将 123 换成上一步返回的实际上传 ID
+vidu-cli task cost --type character2video --model-version viduq4.1-drama-std \
+  --duration 10 --video 'ssupload:?id=123'
+vidu-cli task submit --type character2video --model-version viduq4.1-drama-std \
+  --duration 10 --video 'ssupload:?id=123' --prompt "延续这个镜头" --wait
 ```
 
 **Image 2.6 输出格式**

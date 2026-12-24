@@ -316,6 +316,7 @@ fn normalize_model_override(
         && new_model != "3.4"
         && new_model != validators::DRAMA_MODEL_VERSION
         && new_model != validators::WAN_MODEL_VERSION
+        && validators::video_model_defaults(task_type, new_model).is_none()
         && (["img2video", "headtailimg2video"].contains(&task_type)
             || (["text2video", "character2video"].contains(&task_type) && new_model == "3.2"));
     if !accepts_transition {
@@ -418,7 +419,6 @@ fn rerun_body(
             "lip_sync",
         ],
     );
-    input["prompts"] = json!(prompts);
     if input.get("enhance").is_none() {
         input["enhance"] = json!(true);
     }
@@ -492,10 +492,20 @@ fn rerun_body(
     }
     image_output.apply(&mut settings);
     tasks::normalize_generation_settings(task_type, &mut settings);
-    let schedule = validators::preferred_schedule_mode(
-        settings["model_version"].as_str(),
-        settings["schedule_mode"].as_str(),
-    )?;
+    let model = settings["model_version"].as_str();
+    if model.is_some_and(|model| validators::video_prompt_is_optional(task_type, model)) {
+        prompts.retain(|prompt| {
+            prompt["type"] != "text"
+                || prompt["content"]
+                    .as_str()
+                    .is_some_and(|content| !content.trim().is_empty())
+        });
+    }
+    input["prompts"] = json!(prompts);
+    if model.is_some_and(validators::always_generates_audio) {
+        input["with_audio"] = json!(true);
+    }
+    let schedule = validators::preferred_schedule_mode(model, settings["schedule_mode"].as_str())?;
     if let Some(schedule) = schedule {
         settings["schedule_mode"] = json!(schedule);
     }

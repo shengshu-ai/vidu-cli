@@ -33,6 +33,13 @@ pub const DRAMA_MODEL_VERSION: &str = "viduq3.1-drama-std";
 /// Wan 3 standard, routed through the main-site task API.
 pub const WAN_MODEL_VERSION: &str = "viduq2-drama-std";
 pub const HAPPYWAN_MODEL_VERSION: &str = "happywan";
+pub const SEEDANCE_26_MODEL_VERSION: &str = "viduq4.1-drama-std";
+pub const SEEDANCE_26_FLASH_MODEL_VERSION: &str = "viduq4.1-drama-fast";
+pub const MAGI2_MODEL_VERSION: &str = "magi-2";
+pub const KLING4_MODEL_VERSION: &str = "kling-4.0";
+pub const KLING45_MODEL_VERSION: &str = "kling-4.5";
+pub const PIXVERSE_MODEL_VERSION: &str = "pixverse-v7";
+pub const MAX_VIDEO_UPLOAD_BYTES: u64 = 300_000_000;
 pub const HAPPYWAN_MIN_DURATION: i64 = 2;
 pub const HAPPYWAN_MAX_DURATION: i64 = 45;
 const HAPPYWAN_MAX_IMAGES: usize = 50;
@@ -57,6 +64,133 @@ const WAN_TASK_TYPES: &[&str] = &[
     "character2video",
 ];
 const WAN_ASPECT_RATIOS: &[&str] = &["adaptive", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16"];
+
+struct VideoModel {
+    task_types: &'static [&'static str],
+    duration: (i64, i64),
+    default_duration: i64,
+    resolutions: &'static [&'static str],
+    default_resolution: &'static str,
+    aspect_ratios: &'static [&'static str],
+    max_samples: i64,
+    max_images: usize,
+    max_videos: usize,
+    max_audios: usize,
+    max_prompt_chars: usize,
+}
+
+const SEEDANCE_26: VideoModel = VideoModel {
+    task_types: WAN_TASK_TYPES,
+    duration: (4, 30),
+    default_duration: 5,
+    resolutions: &["720p", "1080p", "4k"],
+    default_resolution: "720p",
+    aspect_ratios: &["16:9", "9:16", "1:1", "4:3", "3:4"],
+    max_samples: 4,
+    max_images: 30,
+    max_videos: 10,
+    max_audios: 10,
+    max_prompt_chars: 15_000,
+};
+
+fn video_model(model: &str) -> Option<&'static VideoModel> {
+    match model {
+        SEEDANCE_26_MODEL_VERSION => Some(&SEEDANCE_26),
+        SEEDANCE_26_FLASH_MODEL_VERSION => Some(&VideoModel {
+            resolutions: &["720p", "1080p"],
+            max_images: 10,
+            max_videos: 5,
+            max_audios: 5,
+            ..SEEDANCE_26
+        }),
+        MAGI2_MODEL_VERSION => Some(&VideoModel {
+            task_types: &["character2video"],
+            duration: (4, 30),
+            default_duration: 4,
+            resolutions: &["1080p"],
+            default_resolution: "1080p",
+            aspect_ratios: &["16:9", "21:9", "4:3", "1:1", "3:4", "9:16"],
+            max_samples: 1,
+            max_images: 10,
+            max_videos: 5,
+            max_audios: 0,
+            max_prompt_chars: 15_000,
+        }),
+        KLING4_MODEL_VERSION => Some(&VideoModel {
+            task_types: WAN_TASK_TYPES,
+            duration: (3, 30),
+            default_duration: 5,
+            resolutions: &["720p", "1080p", "4k"],
+            default_resolution: "1080p",
+            aspect_ratios: WAN_ASPECT_RATIOS,
+            max_samples: 1,
+            max_images: 10,
+            max_videos: 5,
+            max_audios: 0,
+            max_prompt_chars: 25_000,
+        }),
+        KLING45_MODEL_VERSION => Some(&VideoModel {
+            task_types: &["text2video", "img2video", "headtailimg2video"],
+            duration: (3, 45),
+            default_duration: 5,
+            resolutions: &["480p", "1080p"],
+            default_resolution: "1080p",
+            aspect_ratios: WAN_ASPECT_RATIOS,
+            max_samples: 1,
+            max_images: 0,
+            max_videos: 0,
+            max_audios: 0,
+            max_prompt_chars: 22_000,
+        }),
+        PIXVERSE_MODEL_VERSION => Some(&VideoModel {
+            task_types: &["text2video", "img2video", "character2video"],
+            duration: (3, 60),
+            default_duration: 5,
+            resolutions: &["480p", "720p", "1080p", "2k"],
+            default_resolution: "720p",
+            aspect_ratios: &["16:9", "4:3", "1:1", "3:4", "9:16", "3:2", "2:3", "21:9"],
+            max_samples: 1,
+            max_images: 30,
+            max_videos: 5,
+            max_audios: 10,
+            max_prompt_chars: 20_000,
+        }),
+        _ => None,
+    }
+}
+
+pub fn is_seedance26(model: &str) -> bool {
+    matches!(
+        model,
+        SEEDANCE_26_MODEL_VERSION | SEEDANCE_26_FLASH_MODEL_VERSION
+    )
+}
+
+pub fn video_prompt_is_optional(task_type: &str, model: &str) -> bool {
+    (is_seedance26(model) && matches!(task_type, "img2video" | "headtailimg2video"))
+        || (model == PIXVERSE_MODEL_VERSION && task_type == "img2video")
+}
+
+pub fn always_generates_audio(model: &str) -> bool {
+    is_seedance26(model) || model == PIXVERSE_MODEL_VERSION
+}
+
+pub fn video_model_defaults(
+    task_type: &str,
+    model: &str,
+) -> Option<(i64, &'static str, Option<&'static str>)> {
+    let rules = video_model(model)?;
+    let ratio = match (model, task_type) {
+        (
+            SEEDANCE_26_MODEL_VERSION | SEEDANCE_26_FLASH_MODEL_VERSION,
+            "img2video" | "headtailimg2video",
+        ) => None,
+        (KLING45_MODEL_VERSION, "img2video" | "headtailimg2video")
+        | (PIXVERSE_MODEL_VERSION, "img2video") => Some("adaptive"),
+        _ => Some("16:9"),
+    };
+    Some((rules.default_duration, rules.default_resolution, ratio))
+}
 
 pub fn validate_output_audio(task_type: &str, with_audio: Option<bool>) -> Result<(), String> {
     if with_audio.is_some()
@@ -114,6 +248,12 @@ pub const MODEL_VERSIONS: &[&str] = &[
     DRAMA_MODEL_VERSION,
     WAN_MODEL_VERSION,
     HAPPYWAN_MODEL_VERSION,
+    SEEDANCE_26_MODEL_VERSION,
+    SEEDANCE_26_FLASH_MODEL_VERSION,
+    MAGI2_MODEL_VERSION,
+    KLING4_MODEL_VERSION,
+    KLING45_MODEL_VERSION,
+    PIXVERSE_MODEL_VERSION,
 ];
 
 pub const RESOLUTIONS: &[&str] = &["480p", "540p", "720p", "1080p", "2k", "4k"];
@@ -357,9 +497,11 @@ pub fn validate_generation_settings(task_type: &str, settings: &Value) -> String
             sorted_join(&valid_model_versions())
         );
     }
-    let supports_type = match model {
-        WAN_MODEL_VERSION => WAN_TASK_TYPES.contains(&task_type),
-        HAPPYWAN_MODEL_VERSION => task_type == "character2video",
+    let new_video = video_model(model);
+    let supports_type = match (new_video, model) {
+        (Some(rules), _) => rules.task_types.contains(&task_type),
+        (_, WAN_MODEL_VERSION) => WAN_TASK_TYPES.contains(&task_type),
+        (_, HAPPYWAN_MODEL_VERSION) => task_type == "character2video",
         _ => model_support()
             .get(task_type)
             .is_some_and(|models| models.contains(model)),
@@ -442,6 +584,45 @@ pub fn validate_generation_settings(task_type: &str, settings: &Value) -> String
     };
     if let Err(error) = preferred_schedule_mode(Some(model), settings["schedule_mode"].as_str()) {
         return error;
+    }
+    if let Some(rules) = new_video {
+        let (min, max) = rules.duration;
+        if !(min..=max).contains(&duration) {
+            return format!("{model} duration {duration} out of range [{min}, {max}]");
+        }
+        if !rules.resolutions.contains(&resolution) {
+            return format!(
+                "Invalid resolution '{resolution}' for {model}. Valid: {}",
+                rules.resolutions.join(", ")
+            );
+        }
+        if let Some(ratio) = aspect_ratio.filter(|ratio| !ratio.is_empty()) {
+            let follows_first_frame =
+                is_seedance26(model) && video_prompt_is_optional(task_type, model);
+            let pixverse_adaptive =
+                model == PIXVERSE_MODEL_VERSION && task_type == "img2video" && ratio == "adaptive";
+            if !follows_first_frame && !pixverse_adaptive && !rules.aspect_ratios.contains(&ratio) {
+                return format!("Invalid aspect_ratio '{ratio}' for {task_type} with {model}");
+            }
+        }
+        if sample_count > rules.max_samples {
+            return format!(
+                "{model} supports at most {} outputs per task",
+                rules.max_samples
+            );
+        }
+        if transition.is_some() {
+            return format!("{model} does not support transition");
+        }
+        if model == KLING45_MODEL_VERSION && settings["with_audio"] == true {
+            return "Kling 4.5 does not support output audio".into();
+        }
+        if matches!(model, KLING45_MODEL_VERSION | PIXVERSE_MODEL_VERSION)
+            && settings["lip_sync"] == true
+        {
+            return format!("{model} does not support lip sync");
+        }
+        return String::new();
     }
     if [WAN_MODEL_VERSION, HAPPYWAN_MODEL_VERSION].contains(&model) {
         return validate_wan_settings(
@@ -562,6 +743,7 @@ pub fn validate_task_body(body: &Value) -> String {
         return error;
     }
     let model = settings["model_version"].as_str().unwrap();
+    let new_video = video_model(model);
     let editor_mode = match input.get("editor_mode") {
         None | Some(Value::Null) => 0,
         Some(Value::String(mode)) => match mode.as_str() {
@@ -581,12 +763,13 @@ pub fn validate_task_body(body: &Value) -> String {
     if model == HAPPYWAN_MODEL_VERSION && prompts.len() > 71 {
         return "HappyWan allows at most 71 prompt items".into();
     }
-    if ![
-        DRAMA_MODEL_VERSION,
-        WAN_MODEL_VERSION,
-        HAPPYWAN_MODEL_VERSION,
-    ]
-    .contains(&model)
+    if new_video.is_none()
+        && ![
+            DRAMA_MODEL_VERSION,
+            WAN_MODEL_VERSION,
+            HAPPYWAN_MODEL_VERSION,
+        ]
+        .contains(&model)
         && prompts.len() > 20
     {
         return "input.prompts allows at most 20 items".into();
@@ -611,7 +794,17 @@ pub fn validate_task_body(body: &Value) -> String {
                     return format!("{} prompt content must not be empty", kind);
                 }
                 match kind {
-                    "text" => texts += 1,
+                    "text" => {
+                        if let Some(rules) = new_video {
+                            if content.chars().count() > rules.max_prompt_chars {
+                                return format!(
+                                    "{model} text prompt must not exceed {} characters",
+                                    rules.max_prompt_chars
+                                );
+                            }
+                        }
+                        texts += 1;
+                    }
                     "image" => images += 1,
                     "video" => videos += 1,
                     "audio" => audios += 1,
@@ -625,14 +818,17 @@ pub fn validate_task_body(body: &Value) -> String {
                     return "material prompt requires a material object".into();
                 };
                 for field in ["id", "version"] {
-                    let zero_version = model == HAPPYWAN_MODEL_VERSION && field == "version";
+                    let zero_version = field == "version"
+                        && (matches!(model, HAPPYWAN_MODEL_VERSION | PIXVERSE_MODEL_VERSION)
+                            || is_seedance26(model));
                     let value = &material[field];
                     // Proto history may omit a zero version.
                     let number = value
                         .as_i64()
                         .or_else(|| value.as_str()?.parse::<i64>().ok())
                         .or_else(|| (zero_version && material.get(field).is_none()).then_some(0));
-                    if !number.is_some_and(|value| value >= if zero_version { 0 } else { 1 }) {
+                    let min = if zero_version { 0 } else { 1 };
+                    if number.is_none_or(|value| value < min) {
                         let range = if zero_version {
                             "nonnegative"
                         } else {
@@ -696,6 +892,56 @@ pub fn validate_task_body(body: &Value) -> String {
         .is_some_and(|value| !value.is_boolean())
     {
         return "input.enhance must be true or false".into();
+    }
+    if let Some(rules) = new_video {
+        if model == KLING45_MODEL_VERSION && input["with_audio"] == true {
+            return "Kling 4.5 does not support output audio".into();
+        }
+        if matches!(model, KLING45_MODEL_VERSION | PIXVERSE_MODEL_VERSION)
+            && input["lip_sync"] == true
+        {
+            return format!("{model} does not support lip sync");
+        }
+        if texts != 1 && !(texts == 0 && video_prompt_is_optional(task_type, model)) {
+            return format!("{model} requires one text prompt for {task_type}");
+        }
+        let video_error = validate_reference_video_count(task_type, model, videos);
+        if !video_error.is_empty() {
+            return video_error;
+        }
+        let audio_error = validate_reference_audio_count(task_type, model, audios);
+        if !audio_error.is_empty() {
+            return audio_error;
+        }
+        match task_type {
+            "img2video" | "headtailimg2video" => {
+                let frames = if task_type == "img2video" { 1 } else { 2 };
+                if images != frames || materials != 0 {
+                    return format!(
+                        "{task_type} with {model} requires exactly {frames} direct image(s)"
+                    );
+                }
+            }
+            "character2video" => {
+                if images + videos + materials == 0
+                    && !(model == PIXVERSE_MODEL_VERSION && audios > 0)
+                {
+                    return format!(
+                        "{model} requires at least one image, image subject, or video reference"
+                    );
+                }
+                // Seedance counts expanded subjects on the server; other models reserve one image slot per subject.
+                let image_slots = images + if is_seedance26(model) { 0 } else { materials };
+                if image_slots > rules.max_images {
+                    return format!(
+                        "{model} supports at most {} reference images",
+                        rules.max_images
+                    );
+                }
+            }
+            _ => {}
+        }
+        return String::new();
     }
     if model == WAN_MODEL_VERSION {
         return validate_wan_task_body(body);
@@ -777,13 +1023,14 @@ pub fn preferred_schedule_mode(
     explicit: Option<&str>,
 ) -> Result<Option<String>, String> {
     let mode = explicit.or_else(|| {
-        [
+        ([
             Some("3.4"),
             Some(DRAMA_MODEL_VERSION),
             Some(WAN_MODEL_VERSION),
             Some(HAPPYWAN_MODEL_VERSION),
         ]
         .contains(&model_version)
+            || model_version.and_then(video_model).is_some())
         .then_some("normal")
     });
     if let Some(mode) = mode {
@@ -810,6 +1057,13 @@ pub fn preferred_schedule_mode(
         }
         if model_version == Some(HAPPYWAN_MODEL_VERSION) && mode != "normal" {
             return Err("HappyWan supports only --schedule-mode normal (credits)".into());
+        }
+        if let Some(model) = model_version.filter(|model| video_model(model).is_some()) {
+            if mode != "normal" {
+                return Err(format!(
+                    "{model} supports only --schedule-mode normal (credits)"
+                ));
+            }
         }
     }
     Ok(mode.map(str::to_string))
@@ -1069,6 +1323,15 @@ pub fn validate_reference_audio_count(
     if count == 0 {
         return String::new();
     }
+    if let Some(rules) = video_model(model_version) {
+        if task_type != "character2video" || rules.max_audios == 0 {
+            return format!("{model_version} does not support reference audio for {task_type}");
+        }
+        if count > rules.max_audios {
+            return format!("Too many audio inputs: {count}. Max: {}", rules.max_audios);
+        }
+        return String::new();
+    }
     if task_type != "character2video"
         || ![
             SEEDANCE_2_0_MODEL_VERSION,
@@ -1099,6 +1362,18 @@ pub fn validate_reference_video_count(
     count: usize,
 ) -> String {
     if count == 0 {
+        return String::new();
+    }
+    if let Some(rules) = video_model(model_version) {
+        let accepts_video = task_type == "character2video"
+            || (model_version == KLING4_MODEL_VERSION
+                && matches!(task_type, "img2video" | "headtailimg2video"));
+        if !accepts_video || rules.max_videos == 0 {
+            return format!("{model_version} does not support reference video for {task_type}");
+        }
+        if count > rules.max_videos {
+            return format!("Too many video inputs: {count}. Max: {}", rules.max_videos);
+        }
         return String::new();
     }
     if task_type != "character2video"
@@ -1144,15 +1419,29 @@ pub fn validate_reference_audio_file_for_model(path: &str, model_version: &str) 
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_lowercase();
-    if !["mp3", "wav"].contains(&ext.as_str()) {
-        return format!("Invalid audio format '{}'. Supported: mp3, wav", ext);
+    let allowed_formats: &[&str] = if model_version == PIXVERSE_MODEL_VERSION {
+        &["mp3", "wav", "m4a"]
+    } else {
+        &["mp3", "wav"]
+    };
+    if !allowed_formats.contains(&ext.as_str()) {
+        return format!(
+            "Invalid audio format '{}'. Supported: {}",
+            ext,
+            allowed_formats.join(", ")
+        );
     }
     let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     if std::fs::File::open(p).is_err() {
         return format!("Cannot read audio file: {}", path);
     }
     let max_mb = if model_version == "3.4" { 20 } else { 15 };
-    if size == 0 || size > max_mb * 1024 * 1024 {
+    let max_bytes = if model_version == PIXVERSE_MODEL_VERSION {
+        15_000_000
+    } else {
+        max_mb * 1024 * 1024
+    };
+    if size == 0 || size > max_bytes {
         return format!(
             "Audio file size must be greater than zero and at most {}MB (got {:.1}MB)",
             max_mb,
@@ -1169,6 +1458,34 @@ pub fn validate_reference_video_file(path: &str) -> String {
     }
     if std::fs::File::open(p).is_err() {
         return format!("Cannot read video file: {}", path);
+    }
+    String::new()
+}
+
+pub fn validate_model_reference_video_file(path: &str, model: &str) -> String {
+    let max_bytes = match model {
+        PIXVERSE_MODEL_VERSION => 50_000_000,
+        MAGI2_MODEL_VERSION => 200_000_000,
+        KLING4_MODEL_VERSION => MAX_VIDEO_UPLOAD_BYTES,
+        _ => 200 * 1024 * 1024,
+    };
+    validate_video_upload_file(path, max_bytes)
+}
+
+pub fn validate_video_upload_file(path: &str, max_bytes: u64) -> String {
+    let error = validate_reference_video_file(path);
+    if !error.is_empty() {
+        return error;
+    }
+    let ext = Path::new(path).extension().and_then(|ext| ext.to_str());
+    if !ext.is_some_and(|ext| ext.eq_ignore_ascii_case("mp4") || ext.eq_ignore_ascii_case("mov")) {
+        return "Reference videos must be MP4 or MOV".into();
+    }
+    let size = std::fs::metadata(path)
+        .map(|metadata| metadata.len())
+        .unwrap_or(0);
+    if size == 0 || size > max_bytes {
+        return format!("Reference video must be nonempty and at most {max_bytes} bytes");
     }
     String::new()
 }

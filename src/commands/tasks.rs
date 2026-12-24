@@ -47,6 +47,21 @@ impl ImageOutputOptions {
     }
 }
 
+fn generation_video_defaults(
+    task_type: &str,
+    model: &str,
+) -> Option<(i64, &'static str, Option<&'static str>)> {
+    validators::video_model_defaults(task_type, model).or_else(|| {
+        matches!(
+            model,
+            validators::DRAMA_MODEL_VERSION
+                | validators::WAN_MODEL_VERSION
+                | validators::HAPPYWAN_MODEL_VERSION
+        )
+        .then_some((5, "720p", Some("16:9")))
+    })
+}
+
 /// Match the backend's request normalization before shared settings validation.
 /// Used by submit, quote, and rerun so all three send the same effective settings.
 pub(super) fn normalize_generation_settings(task_type: &str, settings: &mut Value) {
@@ -90,26 +105,28 @@ pub(super) fn normalize_generation_settings(task_type: &str, settings: &mut Valu
                 settings.insert("aspect_ratio".into(), json!("1:1"));
             }
         }
-    } else if [
-        validators::DRAMA_MODEL_VERSION,
-        validators::WAN_MODEL_VERSION,
-        validators::HAPPYWAN_MODEL_VERSION,
-    ]
-    .contains(&model.as_str())
+    } else if let Some((default_duration, default_resolution, default_ratio)) =
+        generation_video_defaults(task_type, &model)
     {
         if settings
             .get("duration")
             .is_none_or(|value| value.as_i64() == Some(0))
         {
-            settings.insert("duration".into(), json!(5));
+            settings.insert("duration".into(), json!(default_duration));
         }
-        for (field, default) in [("resolution", "720p"), ("aspect_ratio", "16:9")] {
-            if settings
-                .get(field)
-                .is_none_or(|value| value.as_str() == Some(""))
-            {
-                settings.insert(field.into(), json!(default));
+        if settings.get("resolution").is_none_or(|value| value == "") {
+            settings.insert("resolution".into(), json!(default_resolution));
+        }
+        if let Some(default_ratio) = default_ratio {
+            if settings.get("aspect_ratio").is_none_or(|value| value == "") {
+                settings.insert("aspect_ratio".into(), json!(default_ratio));
             }
+        } else {
+            // Seedance 2.6 image tasks derive their ratio from the first frame.
+            settings.remove("aspect_ratio");
+        }
+        if validators::always_generates_audio(&model) {
+            settings.insert("with_audio".into(), json!(true));
         }
     }
     // Preserve explicit transitions: Vidu uses the original value for trials,
@@ -148,32 +165,23 @@ fn normalize_task_settings(
     legacy_resolution_default: Option<&str>,
 ) -> Result<NormalizedTaskSettings, String> {
     let is_image_type = task_type == "text2image" || task_type == "reference2image";
-    let has_video_defaults = [
-        validators::DRAMA_MODEL_VERSION,
-        validators::WAN_MODEL_VERSION,
-        validators::HAPPYWAN_MODEL_VERSION,
-    ]
-    .contains(&model_version);
+    let video_defaults = generation_video_defaults(task_type, model_version);
     let duration = if is_image_type {
         0
     } else {
         duration
-            .or_else(|| has_video_defaults.then_some(5))
+            .or_else(|| video_defaults.map(|(duration, _, _)| duration))
             .ok_or_else(|| "duration is required for this task type".to_string())?
     };
     let resolution = resolution
         .or_else(|| {
-            has_video_defaults
-                .then_some("720p")
+            video_defaults
+                .map(|(_, resolution, _)| resolution)
                 .or_else(|| validators::is_image26_model(model_version).then_some("1080p"))
                 .or(legacy_resolution_default)
         })
         .ok_or_else(|| "resolution is required for this model".to_string())?
         .to_string();
-    let aspect_ratio = aspect_ratio
-        .or_else(|| has_video_defaults.then_some("16:9"))
-        .map(str::to_string);
-
     let mut normalized =
         json!({"model_version": model_version, "duration": duration, "resolution": resolution});
     if let Some(aspect_ratio) = aspect_ratio {
@@ -223,7 +231,10 @@ fn build_submit_body(
     if let Some(mode) = schedule_mode {
         body["settings"]["schedule_mode"] = json!(mode);
     }
-    if let Some(with_audio) = with_audio {
+    if let Some(with_audio) = validators::always_generates_audio(model_version)
+        .then_some(true)
+        .or(with_audio)
+    {
         body["input"]["with_audio"] = json!(with_audio);
         body["settings"]["with_audio"] = json!(with_audio);
     }
@@ -297,13 +308,16 @@ fn resolve_prompt_inputs(prompt: Option<&str>, prompt_path: Option<&str>) -> Opt
 }
 
 fn generation_preflight_prompts(
-    prompt: &str,
+    prompt: Option<&str>,
     images: &[String],
     materials: &[String],
     audios: &[String],
     videos: &[String],
 ) -> Result<Vec<Value>, String> {
-    let mut prompts = vec![json!({"type": "text", "content": prompt})];
+    let mut prompts: Vec<_> = prompt
+        .into_iter()
+        .map(|content| json!({"type": "text", "content": content}))
+        .collect();
     for (kind, inputs) in [("image", images), ("audio", audios), ("video", videos)] {
         prompts.extend(inputs.iter().map(|input| {
             let content = if input.starts_with("ssupload:") {
@@ -363,11 +377,12 @@ fn prepare_generation_image_input(
     } else {
         input
     };
-    if [
-        validators::SEEDANCE_2_0_MODEL_VERSION,
-        validators::DRAMA_MODEL_VERSION,
-    ]
-    .contains(&model_version)
+    if validators::is_seedance26(model_version)
+        || [
+            validators::SEEDANCE_2_0_MODEL_VERSION,
+            validators::DRAMA_MODEL_VERSION,
+        ]
+        .contains(&model_version)
     {
         validators::validate_seedance_image_file(path)?;
     } else if [
@@ -396,11 +411,12 @@ fn validate_prepared_generation_image(
             return Err("Wan 3 reference images must be JPEG, PNG, BMP, or WebP".into());
         }
         validators::validate_wan_media_dimensions(image.width, image.height, 8000, "Wan 3")?;
-    } else if [
-        validators::SEEDANCE_2_0_MODEL_VERSION,
-        validators::DRAMA_MODEL_VERSION,
-    ]
-    .contains(&model_version)
+    } else if validators::is_seedance26(model_version)
+        || [
+            validators::SEEDANCE_2_0_MODEL_VERSION,
+            validators::DRAMA_MODEL_VERSION,
+        ]
+        .contains(&model_version)
     {
         if ![
             "image/jpeg",
@@ -446,8 +462,10 @@ fn reference_audio_durations(
                 client::fail("client_error", &err, None, None, None);
             }
             let duration = read_audio_duration_f64(audio);
-            // HappyWan uses millisecond metadata. Legacy checks use rounded seconds.
-            total += if model_version == validators::HAPPYWAN_MODEL_VERSION {
+            // New reference models and HappyWan validate their audio durations in milliseconds.
+            total += if validators::is_seedance26(model_version)
+                || matches!(model_version, validators::HAPPYWAN_MODEL_VERSION | validators::PIXVERSE_MODEL_VERSION)
+            {
                 (duration * 1000.0).round() / 1000.0
             } else {
                 duration.round()
@@ -473,6 +491,21 @@ fn validate_reference_audio_duration(
 ) -> Result<(), String> {
     if model_version == validators::HAPPYWAN_MODEL_VERSION {
         return validate_happywan_reference_duration("audio", duration, total_duration);
+    }
+    if validators::is_seedance26(model_version)
+        || model_version == validators::PIXVERSE_MODEL_VERSION
+    {
+        let min = if model_version == validators::PIXVERSE_MODEL_VERSION {
+            3.0
+        } else {
+            4.0
+        };
+        if !(min * 1000.0..=30_000.0).contains(&(duration * 1000.0).round())
+            || total_duration > 30.0
+        {
+            return Err(format!("{model_version} reference audio must be {min}–30s per clip and at most 30s in total"));
+        }
+        return Ok(());
     }
     let duration = duration.round();
     let range = match model_version {
@@ -523,6 +556,32 @@ fn validate_local_reference_video_durations(
             .sum();
         for &duration in durations {
             validate_happywan_reference_duration("video", duration, total_ms / 1000.0)?;
+        }
+        return Ok(());
+    }
+    if let Some(min_ms) = match model_version {
+        validators::SEEDANCE_26_MODEL_VERSION | validators::SEEDANCE_26_FLASH_MODEL_VERSION => {
+            Some(4_000.0)
+        }
+        validators::KLING4_MODEL_VERSION | validators::PIXVERSE_MODEL_VERSION => Some(3_000.0),
+        validators::MAGI2_MODEL_VERSION => Some(2_000.0),
+        _ => None,
+    } {
+        let mut total_ms = 0.0;
+        for duration in durations {
+            let ms = (duration * 1000.0).round();
+            if !(min_ms..=30_000.0).contains(&ms) {
+                return Err(format!(
+                    "{model_version} reference video must be {}–30s per clip",
+                    min_ms / 1000.0
+                ));
+            }
+            total_ms += ms;
+        }
+        if total_ms > 30_000.0 {
+            return Err(format!(
+                "{model_version} reference videos must be at most 30s in total"
+            ));
         }
         return Ok(());
     }
@@ -623,8 +682,11 @@ fn inspect_reference_videos(
                 client::fail("client_error", "HTTP/HTTPS URLs are not supported for video input. Use a local file path or ssupload:?id=...", None, None, None);
             }
 
+            let new_video_model = validators::video_model_defaults(task_type, model_version).is_some();
             let err = if is_wan_model {
                 validators::validate_wan_video_file(video_input, model_version)
+            } else if new_video_model {
+                validators::validate_model_reference_video_file(video_input, model_version)
             } else if [validators::SEEDANCE_2_0_MODEL_VERSION, validators::DRAMA_MODEL_VERSION].contains(&model_version) {
                 validators::validate_seedance_video_file(video_input)
             } else {
@@ -665,12 +727,17 @@ fn inspect_reference_videos(
                     client::fail("client_error", &error, None, None, None);
                 }
             }
-            if metadata.duration.is_none()
-                && (is_wan_model || [validators::SEEDANCE_2_0_MODEL_VERSION, validators::DRAMA_MODEL_VERSION].contains(&model_version))
+            let duration = if new_video_model {
+                read_video_container_duration(video_input).or(metadata.duration)
+            } else {
+                metadata.duration
+            };
+            if duration.is_none()
+                && (new_video_model || is_wan_model || [validators::SEEDANCE_2_0_MODEL_VERSION, validators::DRAMA_MODEL_VERSION].contains(&model_version))
             {
                 client::fail("client_error", &format_local_video_duration_error(video_input), None, None, None);
             }
-            metadata.duration
+            duration
         })
         .collect();
     let local_durations: Vec<f64> = durations.iter().filter_map(|duration| *duration).collect();
@@ -722,15 +789,18 @@ pub fn submit(
     let schedule_mode = schedule_mode.or(image_output.use_trial.then_some("normal"));
     validators::validate_output_audio(task_type, with_audio)
         .unwrap_or_else(|err| client::fail("client_error", &err, None, None, None));
-    let prompt = resolve_prompt_inputs(prompt, prompt_path).unwrap_or_else(|| {
+    let optional_prompt = validators::video_prompt_is_optional(task_type, model_version);
+    let prompt = resolve_prompt_inputs(prompt, prompt_path)
+        .filter(|text| !optional_prompt || !text.trim().is_empty());
+    if prompt.is_none() && !optional_prompt {
         client::fail(
             "client_error",
             "Either --prompt or --prompt-path is required",
             None,
             None,
             None,
-        )
-    });
+        );
+    }
     let settings = normalize_task_settings(
         task_type,
         model_version,
@@ -746,7 +816,7 @@ pub fn submit(
 
     // Validate all model-specific options and reference counts before performing uploads.
     let preflight_prompts =
-        generation_preflight_prompts(&prompt, images, materials, audios, videos)
+        generation_preflight_prompts(prompt.as_deref(), images, materials, audios, videos)
             .unwrap_or_else(|err| client::fail("client_error", &err, None, None, None));
     let preflight_body = build_submit_body(
         task_type,
@@ -787,7 +857,10 @@ pub fn submit(
         })
         .collect();
     let schedule_mode = resolve_schedule_mode(schedule_mode, Some(model_version));
-    let mut prompts = vec![json!({"type": "text", "content": prompt})];
+    let mut prompts: Vec<_> = prompt
+        .into_iter()
+        .map(|content| json!({"type": "text", "content": content}))
+        .collect();
 
     // Process images (auto-upload local files / URLs)
     for image in prepared_images {
@@ -2221,6 +2294,53 @@ pub(super) fn read_video_duration_f64(path: &str) -> Option<f64> {
     read_local_video_metadata(path).ok()?.duration
 }
 
+fn read_video_container_duration(path: &str) -> Option<f64> {
+    let output = std::process::Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "default=nw=1:nk=1",
+            "-i",
+            path,
+        ])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let duration = std::str::from_utf8(&output.stdout)
+        .ok()?
+        .trim()
+        .parse::<f64>()
+        .ok()?;
+    (duration.is_finite() && duration > 0.0).then_some(duration)
+}
+
+pub(super) fn video_upload_metadata(path: &str) -> Result<Map<String, Value>, String> {
+    // The upload is model-independent. The highest supported video limit is Kling 4.0's.
+    let error = validators::validate_video_upload_file(path, validators::MAX_VIDEO_UPLOAD_BYTES);
+    if !error.is_empty() {
+        return Err(error);
+    }
+    let metadata = read_local_video_metadata(path)
+        .map_err(|error| format_local_video_metadata_error(path, error))?;
+    let (width, height) = metadata
+        .dimensions
+        .ok_or_else(|| format_local_video_dimensions_error(path))?;
+    let duration = read_video_container_duration(path)
+        .or(metadata.duration)
+        .filter(|duration| *duration > 0.0)
+        .ok_or_else(|| format_local_video_duration_error(path))?;
+    Ok(Map::from_iter([
+        ("image-width".to_string(), json!(width.to_string())),
+        ("image-height".to_string(), json!(height.to_string())),
+        ("duration".to_string(), json!(duration.to_string())),
+    ]))
+}
+
 fn upload_local_media(path: &str) -> String {
     if !Path::new(path).exists() {
         client::fail(
@@ -2264,6 +2384,7 @@ pub fn query_credits(
     with_audio: Option<bool>,
     nopeak_accelerated: Option<bool>,
     reference_video_duration_ms: Option<i64>,
+    videos: &[String],
     image_output: &ImageOutputOptions,
 ) {
     if reference_video_duration_ms.is_some() && model_version != validators::HAPPYWAN_MODEL_VERSION
@@ -2275,6 +2396,37 @@ pub fn query_credits(
             None,
             None,
         );
+    }
+    if !videos.is_empty() {
+        if !validators::is_seedance26(model_version)
+            && !matches!(
+                model_version,
+                validators::KLING4_MODEL_VERSION | validators::PIXVERSE_MODEL_VERSION
+            )
+        {
+            client::fail(
+                "client_error",
+                "--video quotes are supported for Seedance 2.6, Seedance 2.6 Flash, Kling 4.0, and PixVerse V7",
+                None, None, None,
+            );
+        }
+        let error =
+            validators::validate_reference_video_count(task_type, model_version, videos.len());
+        if !error.is_empty() {
+            client::fail("client_error", &error, None, None, None);
+        }
+        if videos.iter().any(|uri| {
+            uri.strip_prefix("ssupload:?id=")
+                .or_else(|| uri.strip_prefix("ssupload://?id="))
+                .and_then(|id| id.parse::<i64>().ok())
+                .is_none_or(|id| id <= 0)
+        }) {
+            client::fail(
+                "client_error",
+                "task cost --video requires an uploaded video URI (ssupload:?id=...). Use vidu-cli upload <video> to obtain one.",
+                None, None, None,
+            );
+        }
     }
     validators::validate_output_audio(task_type, with_audio)
         .unwrap_or_else(|err| client::fail("client_error", &err, None, None, None));
@@ -2322,13 +2474,18 @@ pub fn query_credits(
 
     super::task_ops::apply_nopeak_quote_mode(&mut params, nopeak_accelerated);
     let base = client::base_url();
-    let data = client::request_json(
-        "GET",
-        &format!("{}/vidu/v1/tasks/credits", base),
-        None,
-        None,
-        Some(&params),
-    );
+    let endpoint = format!("{}/vidu/v1/tasks/credits", base.trim_end_matches('/'));
+    let endpoint = if videos.is_empty() {
+        endpoint
+    } else {
+        let mut url = reqwest::Url::parse(&endpoint).unwrap_or_else(|_| {
+            client::fail("client_error", "Invalid Vidu base URL", None, None, None)
+        });
+        url.query_pairs_mut()
+            .extend_pairs(videos.iter().map(|uri| ("reference_video_uris", uri)));
+        url.into()
+    };
+    let data = client::request_json("GET", &endpoint, None, None, Some(&params));
     output_credits_result(&data);
 }
 
@@ -2629,7 +2786,8 @@ mod tests {
     fn generation_preflight_checks_real_prompt_and_material_values() {
         let images = vec!["not-uploaded-yet.png".into()];
         for (prompt, valid) in [(" ".into(), false), ("中".repeat(20_001), true)] {
-            let prompts = generation_preflight_prompts(&prompt, &images, &[], &[], &[]).unwrap();
+            let prompts =
+                generation_preflight_prompts(Some(&prompt), &images, &[], &[], &[]).unwrap();
             assert_eq!(prompts[0]["content"], prompt);
             let body = build_submit_body(
                 "character2video",
@@ -2649,7 +2807,8 @@ mod tests {
             assert_eq!(validators::validate_task_body(&body).is_empty(), valid);
         }
         let prompts =
-            generation_preflight_prompts("scene", &images, &["hero:0:1".into()], &[], &[]).unwrap();
+            generation_preflight_prompts(Some("scene"), &images, &["hero:0:1".into()], &[], &[])
+                .unwrap();
         let body = build_submit_body(
             "character2video",
             prompts,
@@ -2666,7 +2825,9 @@ mod tests {
             &ImageOutputOptions::default(),
         );
         assert!(!validators::validate_task_body(&body).is_empty());
-        assert!(generation_preflight_prompts("scene", &[], &["broken".into()], &[], &[]).is_err());
+        assert!(
+            generation_preflight_prompts(Some("scene"), &[], &["broken".into()], &[], &[]).is_err()
+        );
     }
 
     #[test]

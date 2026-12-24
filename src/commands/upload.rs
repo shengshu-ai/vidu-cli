@@ -4,6 +4,7 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::fs;
 use std::io::Cursor;
+use std::path::Path;
 
 const MAX_SIZE_MB: u64 = 10;
 const MIN_IMAGE_BYTES: usize = 512;
@@ -131,8 +132,25 @@ fn compress_image_if_needed(path: &str) -> (Vec<u8>, u32, u32, String) {
     (buf.into_inner(), rw, rh, "image/jpeg".into())
 }
 
-pub fn run(image_path: &str) {
-    let uri = upload_and_get_uri(image_path);
+pub fn run(path: &str) {
+    let file = Path::new(path);
+    let video_extension = file
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4") || ext.eq_ignore_ascii_case("mov"));
+    // Image uploads have always detected their format from the file contents.
+    let is_image = video_extension
+        && file.is_file()
+        && image::ImageReader::open(file)
+            .and_then(image::ImageReader::with_guessed_format)
+            .is_ok_and(|reader| reader.format().is_some());
+    let uri = if video_extension && !is_image {
+        let metadata = super::tasks::video_upload_metadata(path)
+            .unwrap_or_else(|err| client::fail("client_error", &err, None, None, None));
+        upload_media_file(path, Some(metadata))
+    } else {
+        upload_and_get_uri(path)
+    };
     let upload_id = uri.strip_prefix("ssupload:?id=").unwrap_or("");
     client::ok(json!({"upload_id": upload_id, "ssupload_uri": uri}));
 }
@@ -474,7 +492,13 @@ fn upload_media(
         .as_ref()
         .and_then(|t| t.path().to_str())
         .unwrap_or(path);
+    upload_media_file(path, metadata)
+}
 
+fn upload_media_file(
+    path: &str,
+    metadata: Option<serde_json::Map<String, serde_json::Value>>,
+) -> String {
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
         Err(e) => client::fail(

@@ -7,7 +7,8 @@ use clap::builder::PossibleValuesParser;
 use clap::{Args, Parser, Subcommand};
 use std::process::ExitCode;
 
-const SAMPLE_COUNT_HELP: &str = "Positive sample count. Drama, Wan 3, and HappyWan support 1-4; other models use the protocol's positive int32 range with entitlement and any dynamic limits checked by the server.";
+const SAMPLE_COUNT_HELP: &str = "Positive sample count. Seedance 2.5/2.6, Wan 3, and HappyWan support 1-4. MAGI-2, Kling, and PixVerse V7 require one output. The server checks account entitlements.";
+const GENERATION_SCHEDULE_HELP: &str = "Q4 defaults to normal, allows nopeak subject to server rules, and rejects claw_pass. Seedance 2.0 rejects nopeak. Seedance 2.5/2.6, Wan 3, HappyWan, MAGI-2, Kling, and PixVerse V7 use normal credits. Other models auto-detect pass status if omitted.";
 
 // Share membership wording across submit, cost, and rerun so model help stays consistent.
 const MODEL_VERSION_HELP: &str = concat!(
@@ -16,6 +17,8 @@ const MODEL_VERSION_HELP: &str = concat!(
     "3.2 (Q3) / 3.4 (Q4) require membership above 10s (max 16s). ",
     "Member features requiring active membership entitlements: 3.2_a (Seedance 2.0), ",
     "viduq3.1-drama-std (Seedance 2.5), viduq2-drama-std (Wan 3), happywan (HappyWan), ",
+    "viduq4.1-drama-std (Seedance 2.6), viduq4.1-drama-fast (Seedance 2.6 Flash), ",
+    "magi-2 (MAGI-2), kling-4.0 (Kling 4.0), kling-4.5 (Kling 4.5), pixverse-v7 (PixVerse V7), ",
     "3.2_image_2_5_fast / 3.2_image_2_5_pro (Image 2.5), ",
     "3.2_image_2_6_fast / 3.2_image_2_6_pro (Image 2.6). ",
     "Image 2.5/2.6 Fast/Pro free trials are available only with remaining trial quota; ",
@@ -35,8 +38,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Group {
-    /// Upload image → ssupload_uri
-    Upload { image_path: String },
+    /// Upload a local image or MP4/MOV video and return its ssupload URI
+    Upload {
+        #[arg(
+            value_name = "IMAGE_PATH",
+            help = "Path to a local image or MP4/MOV video"
+        )]
+        path: String,
+    },
     /// Task operations
     Task {
         #[command(subcommand)]
@@ -199,6 +208,13 @@ enum TaskAction {
     ///   Output: 2-45s (default 5), 480p/720p/1080p (default 720p), same ratios as Wan 3 (default 16:9)
     ///   Normal credits only; 1-4 samples; generated audio is always enabled by the model
     ///   References: max 50 images, 10 videos, 10 audios. Video and audio: 2-45s each, ≤45s total per kind
+    ///
+    /// NEW VIDEO MODELS (active membership and normal credits):
+    ///   Seedance 2.6/Flash: all four video types, 4-30s (default 5), 720p/1080p, plus 4k for standard.
+    ///   MAGI-2: character2video, 4-30s (default 4), 1080p.
+    ///   Kling 4.0: all four video types, 3-30s (default 5), 720p/1080p/4k (default 1080p).
+    ///   Kling 4.5: text2video/img2video/headtailimg2video, 3-45s (default 5), 480p or 1080p (default).
+    ///   PixVerse V7: text2video/img2video/character2video, 3-60s (default 5), 480p/720p/1080p/2k.
     Submit {
         #[arg(long = "type", value_name = "TYPE",
             value_parser = validators::parse_task_type,
@@ -206,7 +222,7 @@ enum TaskAction {
         task_type: String,
         #[arg(
             long,
-            help = "Non-empty text prompt. Length limits are checked by the backend. Preferred over --prompt-path when both are given."
+            help = "Text prompt. Optional for Seedance 2.6 img2video/headtailimg2video and PixVerse V7 img2video. Preferred over --prompt-path."
         )]
         prompt: Option<String>,
         #[arg(
@@ -223,16 +239,33 @@ enum TaskAction {
         #[arg(
             long = "audio",
             action = clap::ArgAction::Append,
-            help = "Reference audio for character2video. Use local WAV/MP3 files or ssupload URIs. SD2.0: max 3, ≤15 MiB each, 2-15s each, ≤15s total. Q4: max 3, ≤20 MiB each, 1-16s each. Drama: max 10, ≤15 MiB each, 4-30s each, ≤30s total after rounding. Wan 3: max 5, ≤15 MiB each, ≤15s total. HappyWan: max 10, ≤15 MiB each, 2-45s each, ≤45s total."
+            help = concat!(
+                "Repeatable reference audio for character2video. Use local WAV/MP3 files or ssupload URIs. ",
+                "Seedance 2.0: max 3, 2-15s each, ≤15s total. Q4: max 3, ≤20 MiB each, 1-16s each. ",
+                "Seedance 2.5/2.6: max 10 (5 for Flash), 4-30s each and ≤30s total. ",
+                "Wan 3: max 5 and ≤15s total. HappyWan: max 10, 2-45s each and ≤45s total. ",
+                "PixVerse V7: max 10, 3-30s each and ≤30s total, including M4A."
+            )
         )]
         audios: Vec<String>,
         #[command(flatten)]
         audio_output: OutputAudioOptions,
         #[command(flatten)]
         image_output: commands::tasks::ImageOutputOptions,
-        #[arg(long, help = "Use eligible Image 2.6 trial quota. Requires 1080p, one sample, and normal scheduling.")]
+        #[arg(
+            long,
+            help = "Use eligible Image 2.6 trial quota. Requires 1080p, one sample, and normal scheduling."
+        )]
         use_trial: bool,
-        #[arg(long = "video", action = clap::ArgAction::Append, help = "Reference video (local path or ssupload URI), repeatable for character2video. SD2.0: max 3, each 2-15s and total ≤15s, 407696-8847360 pixels; SD2.5: max 10; 3.1_pro references are selected by the server slot budget. SD videos: MP4/MOV, ≤200 MiB. Local video uses built-in MP4 parsing with ffprobe fallback. SD2.5: rounded duration 4-30s each, total ≤30s; no additional local FPS/geometry checks. Wan 3: max 5, each 1-15s, total ≤15s, ≤100 MiB; input video + output ≤30s. HappyWan: max 10 MP4/MOV clips, 2-45s each, ≤45s total, ≤200 MiB each.")]
+        #[arg(long = "video", action = clap::ArgAction::Append, help = concat!(
+            "Repeatable reference video (local path or ssupload URI) for supported character2video models. ",
+            "Kling 4.0 img2video/headtailimg2video also accept video references. ",
+            "Seedance 2.0: max 3, 2-15s each and ≤15s total, 407696-8847360 pixels. ",
+            "Seedance 2.5/2.6: max 10 (5 for Flash), 4-30s each and ≤30s total. ",
+            "Wan 3: max 5, 1-15s each and ≤15s total, input + output ≤30s. ",
+            "HappyWan: max 10, 2-45s each and ≤45s total. ",
+            "MAGI-2, Kling 4.0, and PixVerse V7: max 5 and ≤30s total."
+        ))]
         videos: Vec<String>,
         #[arg(
             long,
@@ -255,7 +288,7 @@ enum TaskAction {
         transition: Option<String>,
         #[arg(long,
             value_parser = PossibleValuesParser::new(validators::RESOLUTIONS),
-            help = "Resolution: required for legacy submit models; Drama, Wan 3, and HappyWan default to 720p (480p/720p/1080p); Q4 supports 540p/720p/1080p/2k/4k")]
+            help = "Output resolution. Legacy submit models require a value. Q4 supports 540p/720p/1080p/2k/4k. Seedance 2.5/2.6, Wan 3, HappyWan, and PixVerse V7 default to 720p. MAGI-2 and Kling default to 1080p.")]
         resolution: Option<String>,
         #[arg(long, default_value = "1", value_parser = clap::value_parser!(i64).range(1..), help = SAMPLE_COUNT_HELP)]
         sample_count: i64,
@@ -266,7 +299,7 @@ enum TaskAction {
         movement_amplitude: String,
         #[arg(long,
             value_parser = PossibleValuesParser::new(validators::SCHEDULE_MODES),
-            help = "Q4 defaults to normal, allows nopeak subject to server rules, and rejects claw_pass; SD rejects nopeak; Drama, Wan 3, and HappyWan support only normal credits. Other models auto-detect pass status if omitted.")]
+            help = GENERATION_SCHEDULE_HELP)]
         schedule_mode: Option<String>,
         #[command(flatten)]
         submission: SubmissionOptions,
@@ -516,6 +549,14 @@ enum TaskAction {
             help = "Total reference video duration in milliseconds for a HappyWan quote. Omit for image/audio-only references."
         )]
         reference_video_duration_ms: Option<i64>,
+        #[arg(
+            long = "video",
+            value_name = "SSUPLOAD_URI",
+            action = clap::ArgAction::Append,
+            conflicts_with = "reference_video_duration_ms",
+            help = "Uploaded reference video, repeatable. Supported by Seedance 2.6/Flash, Kling 4.0, and PixVerse V7. Obtain its URI with vidu-cli upload <video>."
+        )]
+        videos: Vec<String>,
         #[arg(long,
             value_parser = PossibleValuesParser::new(validators::RESOLUTIONS),
             help = "Resolution. Defaults to 1080p for legacy models and 720p for Drama, Wan 3, and HappyWan.")]
@@ -533,7 +574,7 @@ enum TaskAction {
         codec: String,
         #[arg(long,
             value_parser = PossibleValuesParser::new(validators::SCHEDULE_MODES),
-            help = "Q4 defaults to normal, allows nopeak subject to server rules, and rejects claw_pass; SD rejects nopeak; Drama, Wan 3, and HappyWan support only normal credits. Other models auto-detect pass status if omitted.")]
+            help = GENERATION_SCHEDULE_HELP)]
         schedule_mode: Option<String>,
         #[arg(long, action = clap::ArgAction::Set, value_name = "BOOL", help = "Off-peak mode choice: true uses credits to accelerate; false uses low speed. Omit to use the shared account preference; a new account must confirm first.")]
         nopeak_accelerated: Option<bool>,
@@ -800,8 +841,8 @@ fn main() -> ExitCode {
     };
 
     match group {
-        Group::Upload { image_path } => {
-            commands::upload::run(&image_path);
+        Group::Upload { path } => {
+            commands::upload::run(&path);
         }
         Group::Task { action } => match *action {
             TaskAction::Submit {
@@ -1023,6 +1064,7 @@ fn main() -> ExitCode {
                 nopeak_accelerated,
                 duration,
                 reference_video_duration_ms,
+                videos,
                 resolution,
                 aspect_ratio,
                 transition,
@@ -1043,6 +1085,7 @@ fn main() -> ExitCode {
                     audio_output.with_audio,
                     nopeak_accelerated,
                     reference_video_duration_ms,
+                    &videos,
                     &image_output,
                 );
             }
